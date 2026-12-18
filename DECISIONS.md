@@ -257,6 +257,6 @@ Registro formal de decisões de engenharia, premissas técnicas e rastreamento d
 - **Decisão/Registro:**
   1. `gl_FragDepth` permanece em `gfx_vulkan.cpp` (variante `opt_prim_depth`), `grass_shader_sources.cpp` e `pica_shader_instrumentation.cpp`; o próximo subpasso deve isolar/remover do caminho principal atrás de flag/fallback sem enfraquecer testes (R17/R22).
   2. `BuildPicaSurfaceLightingVertexShader` é gerado dinamicamente por shader de vértice do jogo; suas variantes não estão no corpus AOT e cairão em `pass-shader-runtime-compile` até serem pré-compiladas offline. Custo/percentual em dispositivo ainda **não medido**.
-  3. O compilador alternativo `_glslang.cpp` permanece v1/parcial porque `glslangValidator` não está instalado no ambiente (R6/R9); o alvo CMake usa o compilador shaderc atualizado e validado.
+  3. **Resolver em 1B:** o compilador alternativo `_glslang.cpp` foi atualizado para o pack v2 (chave por defines, estágio Compute, merge por defines, built-ins e scanouts, `compile_profile` e `--target-env vulkan1.2` para passes / `vulkan1.1` para capturados), com compilação host verificada (g++ 13.3, exit 0). A execução ainda não foi testada porque `glslangValidator` não está instalado no ambiente (R6/R9); o alvo CMake usa o compilador shaderc atualizado e validado.
   4. A validação em hardware Mali/Adreno/PowerVR e os índices de natividade/ms por frame ficam como **não verificados** até build Android e medição no dispositivo.
 - **Evidência:** saídas de teste host registradas em `STATUS.md` seção 12.
