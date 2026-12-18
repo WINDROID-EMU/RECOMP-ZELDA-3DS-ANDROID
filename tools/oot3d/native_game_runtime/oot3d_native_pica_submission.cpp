@@ -232,6 +232,7 @@ bool Oot3dNativePicaSubmissionQueue::CaptureGeometryResource(
   const GeometrySnapshotKey key{kind, slot, physicalAddress, byteCount};
   const auto sourceWriteGeneration =
       mMemory.RangeWriteGeneration(physicalAddress, byteCount);
+  const uint64_t sourceContentHash = HashSnapshotBytes(*source);
   auto cached = mGeometrySnapshotCache.find(key);
   const bool cacheEntryAvailable = cached != mGeometrySnapshotCache.end();
   const bool versionHit =
@@ -239,15 +240,23 @@ bool Oot3dNativePicaSubmissionQueue::CaptureGeometryResource(
       cached->second.Bytes->size() == source->size() &&
       sourceWriteGeneration.has_value() &&
       cached->second.SourceWriteGeneration == *sourceWriteGeneration;
-  const bool compared = cacheEntryAvailable && !versionHit;
-  const bool contentMatch =
+  // Compare ContentHash before falling back to memcmp: when the stored hash
+  // matches the source hash the content is identical, so the byte-wise memcmp
+  // (and its per-byte scan) is skipped. memcmp runs only when the hashes
+  // differ, to rule out the (improbable) hash collision.
+  const bool hashMatches =
+      cacheEntryAvailable && !versionHit &&
+      cached->second.ContentHash == sourceContentHash;
+  const bool compared =
+      cacheEntryAvailable && !versionHit && !hashMatches &&
+      cached->second.Bytes != nullptr &&
+      cached->second.Bytes->size() == source->size();
+  const bool memcmpMatch =
       compared &&
-      ((cached->second.Bytes != nullptr &&
-        cached->second.Bytes->size() == source->size() &&
-        std::memcmp(cached->second.Bytes->data(), source->data(),
-                    source->size()) == 0) ||
-       (cached->second.Bytes == nullptr &&
-        cached->second.ContentHash == HashSnapshotBytes(*source)));
+      std::memcmp(cached->second.Bytes->data(), source->data(),
+                  source->size()) == 0;
+  const bool contentMatch =
+      cacheEntryAvailable && !versionHit && (hashMatches || memcmpMatch);
   const bool cacheHit =
       versionHit || contentMatch;
   if (mRuntimeProfilingEnabled) {
