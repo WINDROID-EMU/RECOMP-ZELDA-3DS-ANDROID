@@ -39,12 +39,8 @@ int main() {
 }
 ''')
             binary = root / ('signal.exe' if os.name == 'nt' else 'signal')
-            try:
-                subprocess.run([compiler, '-std=c++17', '-I', str(include), str(source),
-                                '-o', str(binary)], check=True, capture_output=True, timeout=60)
-            except subprocess.CalledProcessError as exc:
-                self.skipTest('C++ compiler could not build the shutdown probe: ' +
-                              exc.stderr.decode('utf-8', 'replace'))
+            subprocess.run([compiler, '-std=c++17', '-I', str(include), str(source),
+                            '-o', str(binary)], check=True, capture_output=True, timeout=60)
             subprocess.run([str(binary)], check=True, capture_output=True, timeout=10)
 
 
