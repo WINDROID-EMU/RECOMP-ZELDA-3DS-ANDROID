@@ -282,3 +282,20 @@ Fase atual: **Fase 10 — Otimização Adreno** (Concluída) -> **Todas as Fases
   - Primeira execução do binário antigo de `/tmp/opencode/aot` falhou em `pica_vertex_0xb5f836bc4eea9e9d.vert` com `Only one push_constant block is allowed per stage`: o binário era anterior à guarda de `push_constant` em `BuildPicaSurfaceLightingVertexShader` (`pica_surface_lighting_shader.h`). Após recompilar do fonte atual, a falha desapareceu; nenhuma mudança de código do repositório foi necessária.
 - **Pendências (R11/R26/R31):** W-buffering ainda exige `gl_FragDepth` por ser não afim (justificado em ADR-0021; isolado por variante/estado); validação em hardware Adreno/Mali/PowerVR, captura real com 0 misses e medição de ms/frame **não realizadas**. Suítes gtest alteradas no 1D e `_glslang.cpp` executadas neste host; demais suítes gtest não executadas.
 - **Próximo passo:** validar em dispositivo (captura real, 0 misses, imagem/early-Z) e seguir para as Fases 2–7 do esforço Offline-AOT.
+
+### Fase 1 — Subpasso 1E: captura real no aparelho e expansão do corpus AOT (0 misses)
+
+- **Regras relevantes:** R1, R2, R15, R20, R22, R26, R31.
+- **Arquivos alterados:**
+  - `tools/oot3d/native_pica_frontend/profiles/oot3d_pica_boot_title_kokiri_effective.json`
+  - `tools/oot3d/native_pica_frontend/profiles/oot3d_pica_boot_title_kokiri_device_20261218.json` (inventário bruto da captura)
+  - `ports/android/app/src/main/assets/game/oot3d_pica_default.o3ps`
+  - `ports/android/app/src/main/assets/game/oot3d_pica_default_manifest.json`
+  - `docs/README_OFFLINE_AOT_NATIVO.md`, `STATUS.md`
+- **Implementado:**
+  - Captura no aparelho `0073515315` (`org.triaevum.android`, arm64-v8a, Adreno): o perfil de lançamento recebeu `--pica-effective-shader-inventory` e `--max-seconds 300`, o jogo foi reiniciado e o inventário foi gravado na saída limpa (`capture/oot3d_pica_device_capture.json`, 278.195 bytes).
+  - O perfil do aparelho tinha 43 shaders (42 fragmento, 1 vértice), com 23 fragmentos novos em relação ao perfil effective (79 shaders).
+  - Mesclagem com `oot3d_native_pica_aot_compiler --inventory <perfil> --inventory <captura> --merged-inventory <perfil>` e regeração do pack: `PICA AOT shader pack: 144 modules (120 cached, 24 compiled in 243ms across 4 threads), schema 3` (3.028.740 bytes).
+  - APK regenerado (`assembleDebug`, 18 s) e instalado com `adb install -r`. No aparelho, o `.o3ps` antigo de 120 módulos foi movido para `capture/` para o app copiar o recurso novo do APK.
+  - Validação no aparelho: `Native PICA AOT shader resolution: 94 hits, 0 misses, 144 entries` (log de 16:12:41); nenhum `TRIAEVUM_PASS_SHADER_AOT_MISS` no `native-stderr.log`.
+- **Pendências (R11/R26/R31):** a captura cobre a sessão de 300 s (título/intro e cenas visitadas). Cenas e ajustes não visitados ainda podem gerar miss; medir ms/frame e validar imagem/early-Z continua pendente.
