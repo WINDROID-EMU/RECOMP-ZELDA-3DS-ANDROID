@@ -1,4 +1,5 @@
 #include "fast/oot3d/pica_aot_shader_pack.h"
+#include "fast/renderer3ds/pica_surface_lighting_shader.h"
 
 #include <algorithm>
 #include <chrono>
@@ -219,6 +220,40 @@ int main() {
     WriteFile(oldVersionPath, modified);
     Require(!verifier.Load(oldVersionPath, &error),
             "legacy pack version was not rejected");
+
+    {
+        using namespace Fast::Renderer3ds;
+        const std::string canonicalVertex =
+            "#version 450\nvoid main() {\n    gl_Position = vec4(0.0);\n}\n";
+        const auto hooks =
+            DerivePicaSurfaceLightingVertexHookLayout(canonicalVertex);
+        Require(hooks.ValidFor(canonicalVertex),
+                "derived surface lighting vertex hooks are invalid");
+        const auto surfaceLighting =
+            BuildPicaSurfaceLightingVertexShader(canonicalVertex, hooks);
+        Require(!surfaceLighting.empty() &&
+                    surfaceLighting.find("surface_atlas") !=
+                        std::string::npos,
+                "surface lighting vertex variant was not generated");
+        Require(!DerivePicaSurfaceLightingVertexHookLayout("no main here")
+                     .Valid(),
+                "invalid vertex source derived hooks");
+        const std::vector<uint32_t> lightingSpirv{
+            0x07230203U, 0x00010000U, 0U, 6U, 0U};
+        std::vector<PicaAotShaderBinary> dynamicShaders = shaders;
+        dynamicShaders.push_back({PicaAotShaderStage::Vertex,
+                                  IdentifyPicaAotShaderSource(surfaceLighting),
+                                  lightingSpirv, {}});
+        RequireSuccess(
+            WritePicaAotShaderPack(packPath, 2U, dynamicShaders, &error),
+            error);
+        RequireSuccess(pack.Load(packPath, &error), error);
+        const auto lightingFound =
+            pack.Find(PicaAotShaderStage::Vertex, surfaceLighting);
+        Require(std::vector<uint32_t>(lightingFound.begin(),
+                                      lightingFound.end()) == lightingSpirv,
+                "surface lighting variant did not survive pack round trip");
+    }
 
     PicaEffectiveShaderInventory inventory;
     RequireSuccess(inventory.Configure(inventoryPath, &error), error);

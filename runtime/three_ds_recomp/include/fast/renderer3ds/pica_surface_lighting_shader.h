@@ -3,10 +3,32 @@
 #include <string>
 
 namespace Fast::Renderer3ds {
+inline PicaVertexShaderHookLayout DerivePicaSurfaceLightingVertexHookLayout(
+    std::string_view source) {
+    PicaVertexShaderHookLayout hooks;
+    const auto mainMarker = source.find("void main");
+    if (mainMarker == std::string_view::npos) return hooks;
+    const auto body = source.find('{', mainMarker);
+    const auto end = source.rfind('}');
+    if (body == std::string_view::npos || end == std::string_view::npos ||
+        end <= body) return hooks;
+    hooks.SchemaVersion = kPicaShaderHookSchemaVersion;
+    hooks.SourceSize = source.size();
+    hooks.Offsets[static_cast<size_t>(PicaVertexShaderHook::GlobalDeclarations)] = 0U;
+    hooks.Offsets[static_cast<size_t>(PicaVertexShaderHook::RegisterStateBegin)] = 0U;
+    hooks.Offsets[static_cast<size_t>(PicaVertexShaderHook::RegisterStateEnd)] = mainMarker;
+    hooks.Offsets[static_cast<size_t>(PicaVertexShaderHook::MainBodyBegin)] = body + 1U;
+    hooks.Offsets[static_cast<size_t>(PicaVertexShaderHook::MainBodyEnd)] = end;
+    if (!hooks.ValidFor(source)) return PicaVertexShaderHookLayout{};
+    return hooks;
+}
 inline std::string BuildPicaSurfaceLightingVertexShader(std::string_view source,
     const PicaVertexShaderHookLayout& hooks) {
     if (!hooks.ValidFor(source) || !hooks.Supports(PicaVertexShaderHook::MainBodyEnd) ||
         !hooks.Supports(PicaVertexShaderHook::RegisterStateEnd)) return {};
+    // The atlas projection adds one push constant block; sources that already
+    // declare a push constant block cannot share the pass pipeline layout.
+    if (source.find("push_constant") != std::string_view::npos) return {};
     const auto declarations = hooks.Offset(PicaVertexShaderHook::RegisterStateEnd);
     const auto end = hooks.Offset(PicaVertexShaderHook::MainBodyEnd);
     if (declarations > end) return {};

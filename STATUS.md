@@ -224,4 +224,24 @@ Fase atual: **Fase 10 — Otimização Adreno** (Concluída) -> **Todas as Fases
 - **Índice de natividade (R32):** não verificado em hardware neste subpasso (sem build Android/medição). Em host: 221 módulos SPIR-V pré-compilados; fallback de runtime `pass-shader-runtime-compile` existe apenas em miss AOT; dessincronização com `native_render=off` preservada. % de draws nativos, ms/frame CPU/GPU e recursos de hardware: **não medidos**.
 - **Riscos:** shaders dinâmicos (surface lighting/diagnósticos) podem cair em miss AOT; corpus de captura precisa ser regenerado/validado em dispositivo; `gl_FragDepth` ainda presente no caminho principal (ADR-0003/R17) e será isolado no próximo subpasso.
 - **Subpasso 1B concluído (parcial):** compilador alternativo `_glslang.cpp` alinhado ao pack v2 (defines, compute, built-ins, `compile_profile`); compilação host ok, sem execução (`glslangValidator` ausente).
-- **Próximo passo:** atualizar consumidores/diagnósticos, isolar `gl_FragDepth` atrás de flag/fallback e ampliar corpus offline com variantes dinâmicas; depois seguir Fases 2–7.
+
+### Fase 1 — Subpasso 1C: variantes dinâmicas no corpus offline (surface lighting e diagnóstico de scanout)
+
+- **Regras relevantes:** R1, R2, R15, R17, R20, R22, R26.
+- **Arquivos alterados:**
+  - `runtime/three_ds_recomp/include/fast/renderer3ds/pica_surface_lighting_shader.h`
+  - `tools/oot3d/native_pica_frontend/oot3d_native_pica_aot_compiler.cpp`
+  - `tools/oot3d/native_pica_frontend/oot3d_native_pica_aot_compiler_glslang.cpp`
+  - `tools/oot3d/native_pica_frontend/oot3d_native_pica_aot_shader_pack_tests.cpp`
+  - `STATUS.md`, `DECISIONS.md` (ADR-0020)
+- **Implementado:**
+  - `DerivePicaSurfaceLightingVertexHookLayout`: deriva offline os offsets canônicos do shader de vértice (GlobalDeclarations/RegisterStateBegin=0, RegisterStateEnd=`void main`, MainBodyBegin=`{`+1, MainBodyEnd=último `}`) e valida o layout antes de gerar a variante.
+  - `BuildPicaSurfaceLightingVertexShader` recusa fontes que já declaram `push_constant` (ex.: variante temporal de vértice), evitando dois blocos push constant no mesmo estágio; o passe retorna pipeline vazio sem compilar (sem fallback runtime).
+  - Ambos os compiladores AOT anexam ao corpo do pack: `kPicaSurfaceLightingFragmentShader`; variantes de vértice de surface lighting para cada fonte de vértice capturada; e variantes de diagnóstico do scanout (`BuildPicaScanoutFragmentShader(false/true, mode)`) para todos os modos 0..7 do `TRIAEVUM_GUIDE_DIAGNOSTIC_VIEW`.
+  - `oot3d_native_pica_aot_shader_pack_tests` agora cobre a derivação de hooks offline e o round-trip da variante de surface lighting no pack v2.
+- **Testes executados + evidência (host Linux, g++ 13.3, shaderc 2023.8.1):**
+  - `oot3d_native_pica_aot_shader_pack_tests`: `oot3d_native_pica_aot_shader_pack_tests: ok`.
+  - Corpus `oot3d_pica_boot_title_kokiri_pipeline.json`: `237 modules (0 cached, 237 compiled in 3896ms across 4 threads), schema 3`; `verify_aot`: `inventory hits=237 misses=0 dynamic hits=41 misses=0 surface_lighting_variants=1`; `spirv-val`: `validated=237 failures=0`.
+  - Corpus `oot3d_pica_boot_title_kokiri_effective.json`: `118 modules (0 cached, 118 compiled in 2908ms across 4 threads), schema 3`; `verify_aot`: `inventory hits=118 misses=0 dynamic hits=41 misses=0 surface_lighting_variants=1`; `spirv-val`: `validated=118 failures=0`.
+- **Pendências (R11/R26/R31):** o fallback `pass-shader-runtime-compile` continua registrado para fontes fora do corpus (ex.: novo shader de vértice capturado em cena não presente no inventário); custo/percentual em hardware e a validação em dispositivo Mali/Adreno/PowerVR **não medidos**. `gl_FragDepth` ainda no caminho principal (será isolado no próximo subpasso).
+- **Próximo passo:** isolar `gl_FragDepth` atrás de flag/fallback, atualizar consumidores/diagnósticos restantes e validar 0 misses em captura de dispositivo.

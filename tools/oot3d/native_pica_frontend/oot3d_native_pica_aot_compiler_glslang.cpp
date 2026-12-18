@@ -1,6 +1,7 @@
 #include "fast/oot3d/pica_aot_shader_pack.h"
 #include "fast/oot3d/pica_scanout_effects.h"
 #include "fast/oot3d/builtin_pass_shaders.h"
+#include "fast/renderer3ds/pica_surface_lighting_shader.h"
 
 #include <algorithm>
 #include <atomic>
@@ -311,6 +312,10 @@ int main(int argc, char** argv) {
             throw std::runtime_error(
                 "effective shader inventory merge is empty or too large");
 
+        std::vector<std::string> capturedVertexSources;
+        for (const auto& input : inputs)
+            if (input.at("stage").get<std::string>() == "vertex")
+                capturedVertexSources.push_back(input.at("source").get<std::string>());
         const size_t capturedSources = inputs.size();
         const auto appendRendererSource = [&](PicaAotShaderStage stage,
                                               const std::string& source,
@@ -332,7 +337,23 @@ int main(int argc, char** argv) {
                     {"source", source}});
         };
         appendRendererSource(PicaAotShaderStage::Vertex, BuildPicaScanoutVertexShader(), {});
-        appendRendererSource(PicaAotShaderStage::Fragment, BuildPicaScanoutFragmentShader(false, 0), {});
+        for (int mode = 0; mode <= 7; ++mode) {
+            appendRendererSource(PicaAotShaderStage::Fragment,
+                                 BuildPicaScanoutFragmentShader(false, mode), {});
+            appendRendererSource(PicaAotShaderStage::Fragment,
+                                 BuildPicaScanoutFragmentShader(true, mode), {});
+        }
+        appendRendererSource(PicaAotShaderStage::Fragment,
+                             Fast::Renderer3ds::kPicaSurfaceLightingFragmentShader, {});
+        for (const auto& vertexSource : capturedVertexSources) {
+            const auto hooks =
+                Fast::Renderer3ds::DerivePicaSurfaceLightingVertexHookLayout(vertexSource);
+            if (!hooks.ValidFor(vertexSource)) continue;
+            const auto variant =
+                Fast::Renderer3ds::BuildPicaSurfaceLightingVertexShader(vertexSource, hooks);
+            if (!variant.empty())
+                appendRendererSource(PicaAotShaderStage::Vertex, variant, {});
+        }
         for (const auto& shader : BuildBuiltinPassShaders())
             appendRendererSource(AotStageFromSpirv(shader.Stage), shader.Source,
                                  shader.Defines);
