@@ -245,3 +245,35 @@ Fase atual: **Fase 10 — Otimização Adreno** (Concluída) -> **Todas as Fases
   - Corpus `oot3d_pica_boot_title_kokiri_effective.json`: `118 modules (0 cached, 118 compiled in 2908ms across 4 threads), schema 3`; `verify_aot`: `inventory hits=118 misses=0 dynamic hits=41 misses=0 surface_lighting_variants=1`; `spirv-val`: `validated=118 failures=0`.
 - **Pendências (R11/R26/R31):** o fallback `pass-shader-runtime-compile` continua registrado para fontes fora do corpus (ex.: novo shader de vértice capturado em cena não presente no inventário); custo/percentual em hardware e a validação em dispositivo Mali/Adreno/PowerVR **não medidos**. `gl_FragDepth` ainda no caminho principal (será isolado no próximo subpasso).
 - **Próximo passo:** isolar `gl_FragDepth` atrás de flag/fallback, atualizar consumidores/diagnósticos restantes e validar 0 misses em captura de dispositivo.
+
+### Fase 1 — Subpasso 1D: isolamento de `gl_FragDepth` no caminho principal (R17/R22)
+
+- **Regras relevantes:** R1, R2, R15, R17, R20, R22, R26.
+- **Arquivos alterados:**
+  - `runtime/three_ds_recomp/include/fast/oot3d/pica_uniform_layout.h`
+  - `runtime/three_ds_recomp/src/fast/oot3d/pica_rigid_motion.cpp`
+  - `runtime/three_ds_recomp/src/fast/renderer3ds/pica_gl_shader_dialect.cpp`
+  - `tools/oot3d/native_pica_frontend/oot3d_native_pica_shader_gen.cpp`
+  - `tools/oot3d/native_pica_frontend/oot3d_native_pica_fragment_shader_gen.cpp`
+  - `tools/oot3d/native_game_runtime/oot3d_native_pica_vulkan_bridge.cpp`
+  - `tools/oot3d/native_pica_frontend/profiles/oot3d_pica_boot_title_kokiri_pipeline.json`
+  - `tools/oot3d/native_pica_frontend/profiles/oot3d_pica_boot_title_kokiri_effective.json`
+  - `runtime/three_ds_recomp/src/fast/oot3d/grass_shader_sources.cpp`
+  - `runtime/three_ds_recomp/src/fast/oot3d/builtin_pass_shaders.cpp`
+  - `runtime/three_ds_recomp/src/fast/oot3d/interactive_grass_pass.cpp`
+  - `runtime/three_ds_recomp/include/fast/backends/gfx_vulkan.h`, `runtime/three_ds_recomp/src/fast/backends/gfx_vulkan.cpp`
+  - `runtime/three_ds_recomp/tests/renderer_3ds_pica_gl_shader_dialect_tests.cpp`, `tools/oot3d/native_pica_frontend/oot3d_native_pica_frontend_tests.cpp`
+  - `STATUS.md`, `DECISIONS.md` (ADR-0021)
+- **Implementado:**
+  - PICA Z-buffering (caminho principal): escala/offset de profundidade aplicados no vértice pelo campo `depth_scale_offset` reutilizando os bytes 8..16 já livres do UBO de vértice (`kPicaPackedVertexDepthScaleOffset/OffsetOffset`); o packer do bridge preenche esses campos com `DepthRange`/`NearPlane` do viewport. O fragmento passou a usar `pica_depth = gl_FragCoord.z` (já transformado) e **não** emite mais `gl_FragDepth`.
+  - PICA W-buffering (profundidade não afim, `/gl_FragCoord.w`): permanece com `gl_FragDepth = pica_depth`, isolado na geração (`!state.Viewport.ZBuffering`) e marcado no contrato de saída como `ExplicitNative`; os perfis foram transformados e re-hasheados, e o timing temporal/instrumentação acompanha o novo layout (`pica_rigid_motion.cpp`, `pica_gl_shader_dialect.cpp`).
+  - Grama: 2 varyings `noperspective` (`grass_ndc_z`, `grass_inv_w`) substituem `gl_FragCoord.z/.w` no cálculo de profundidade; o deslocamento afim é feito no vértice via `gl_Position.z`. Variantes W-buffer ficam atrás do define `GRASS_W_BUFFER_DEPTH` e de pipelines separadas (`Pipelines[4]`), escolhidas por `DepthState[2]` do batch; as variantes instrumentadas usam `clamp(resolved_depth)` sem `gl_FragDepth`.
+  - RDP/legado (`opt_prim_depth`): profundidade primitiva passou a ser escrita no vértice via `TransformPushConstants.PrimDepth` (`gl_Position.z = primDepth * w`); removido o `gl_FragDepth` do fragmento.
+  - Consumidores/diagnósticos: `pica_shader_instrumentation.cpp` só referencia `gl_FragDepth` quando a fonte já o declara (análise); perfis e builtins agora compilam 239/120 módulos sem `gl_FragDepth` em Z-buffering.
+- **Testes executados + evidência (host Linux, g++ 13.3, shaderc 2023.8.1):**
+  - `oot3d_native_pica_aot_shader_pack_tests`: `oot3d_native_pica_aot_shader_pack_tests: ok`.
+  - Corpus `oot3d_pica_boot_title_kokiri_pipeline.json`: `239 modules (35 cached, 204 compiled in 1892ms across 4 threads), schema 3`; `verify_aot`: `inventory hits=239 misses=0 dynamic hits=43 misses=0 surface_lighting_variants=1 modules=239`; `spirv-val --target-env vulkan1.2`: `validated=239 failures=0`.
+  - Corpus `oot3d_pica_boot_title_kokiri_effective.json`: `120 modules (35 cached, 85 compiled in 901ms across 4 threads), schema 3`; `verify_aot`: `inventory hits=120 misses=0 dynamic hits=43 misses=0 surface_lighting_variants=1 modules=120`; `spirv-val --target-env vulkan1.2`: `validated=120 failures=0`.
+  - Compilação sintática host (g++ `-fsyntax-only`, exit 0): `gfx_vulkan.cpp`, `interactive_grass_pass.cpp`, `oot3d_native_pica_vulkan_bridge.cpp`, `pica_rigid_motion.cpp`, `pica_gl_shader_dialect.cpp`, `oot3d_native_pica_shader_gen.cpp`, `oot3d_native_pica_fragment_shader_gen.cpp`.
+- **Pendências (R11/R26/R31):** W-buffering ainda exige `gl_FragDepth` por ser não afim (justificado em ADR-0021; isolado por variante/estado); validação em hardware Adreno/Mali/PowerVR, captura real com 0 misses e medição de ms/frame **não realizadas**; suítes gtest completas e `_glslang.cpp` não executadas (sem gtest/`glslangValidator` no ambiente).
+- **Próximo passo:** validar em dispositivo (captura real, 0 misses, imagem/early-Z) e seguir para as Fases 2–7 do esforço Offline-AOT.

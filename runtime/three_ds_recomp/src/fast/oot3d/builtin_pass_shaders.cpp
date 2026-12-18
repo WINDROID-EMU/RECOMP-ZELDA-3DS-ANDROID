@@ -36,6 +36,8 @@ std::vector<BuiltinPassShader> BuildBuiltinPassShaders() {
         {"interactive_grass.vert", Vertex, BuildGrassVertexShader(), {}},
         {"interactive_grass_canonical.frag", Fragment, BuildGrassFragmentShader(), {{"GRASS_AUXILIARY_OUTPUTS", "0"}}},
         {"interactive_grass_instrumented.frag", Fragment, BuildGrassFragmentShader(), {{"GRASS_AUXILIARY_OUTPUTS", "1"}}},
+        {"interactive_grass_canonical_wbuffer.frag", Fragment, BuildGrassFragmentShader(), {{"GRASS_AUXILIARY_OUTPUTS", "0"}, {"GRASS_W_BUFFER_DEPTH", "1"}}},
+        {"interactive_grass_instrumented_wbuffer.frag", Fragment, BuildGrassFragmentShader(), {{"GRASS_AUXILIARY_OUTPUTS", "1"}, {"GRASS_W_BUFFER_DEPTH", "1"}}},
         {"grass_instance_compactor.comp", Compute, BuildGrassCompactionComputeShader(), {}},
         {"normal_space.comp", Compute, kNormalSpaceComputeShader, {}},
         {"oot3d_nri_directional_shadow.frag", Fragment, kPicaDirectionalShadowFragmentShader, {}},

@@ -771,6 +771,7 @@ void GfxRenderingAPIVulkan::DrawTrianglesFromBuffer(VkBuffer vertexBuffer, VkDev
     vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, mPipelineLayout, 0, 1, &descriptorSet, 1,
                             &dynamicUniformOffset);
     TransformPushConstants drawTransform = mTransformPushConstants;
+    drawTransform.PrimDepth = mDrawUniforms.PrimDepth;
     if (mTemporalJitterEnabled && mCurrentDepthTest != 0 && !mOot3dShadow2dPassActive &&
         Oot3d::HasPerspectiveClipW(drawTransform.ModelViewProjection)) {
         drawTransform.ModelViewProjection =
@@ -2993,6 +2994,7 @@ VulkanShaderProgram GfxRenderingAPIVulkan::BuildShaderProgram(uint64_t shaderId0
     shader.HasAlpha = features.opt_alpha;
     shader.HasFog = features.opt_fog;
     shader.HasGrayscale = features.opt_grayscale;
+    shader.PrimDepth = features.opt_prim_depth;
     shader.NativeShaderId = features.shader_id;
 
     uint32_t floatOffset = 4;
@@ -3041,6 +3043,7 @@ std::string GfxRenderingAPIVulkan::BuildVertexShaderSource(const VulkanShaderPro
               "layout(location = 0) in vec4 aPosition;\n"
               "layout(push_constant) uniform TransformState {\n"
               "    mat4 modelViewProjection;\n"
+              "    float primDepth;\n"
               "} transformState;\n";
     if (shader.UsedTextures[0]) {
         source << "layout(location = 1) in vec2 aTexCoord0;\n"
@@ -3074,6 +3077,9 @@ std::string GfxRenderingAPIVulkan::BuildVertexShaderSource(const VulkanShaderPro
     }
     source << "void main() {\n"
               "    gl_Position = transformState.modelViewProjection * aPosition;\n";
+    if (shader.PrimDepth) {
+        source << "    gl_Position.z = transformState.primDepth * gl_Position.w;\n";
+    }
     if (shader.UsedTextures[0]) {
         source << "    vTexCoord0 = aTexCoord0;\n";
     }
@@ -3370,9 +3376,7 @@ void main() {
     if (mSrgbMode) {
         source << "    outColor = fromLinear(outColor);\n";
     }
-    if (features.opt_prim_depth) {
-        source << "    gl_FragDepth = draw.primDepth;\n";
-    }
+    // Primitive depth is resolved in the vertex shader (R17).
     source << "}\n";
     return source.str();
 }
