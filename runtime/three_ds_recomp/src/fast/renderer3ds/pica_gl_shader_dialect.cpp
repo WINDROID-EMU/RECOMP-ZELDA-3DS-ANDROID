@@ -172,10 +172,13 @@ bool TranslatePicaShaderToOpenGl43(
     // identical without requiring GL_ARB_clip_control.
     constexpr std::string_view canonicalPosition =
         "gl_Position = vec4(pica_position.x, pica_position.y, "
-        "-pica_position.z, pica_position.w);";
+        "pica_position.z * uniforms.depth_scale_offset.x + "
+        "uniforms.depth_scale_offset.y * pica_position.w, pica_position.w);";
     constexpr std::string_view openGlPosition =
         "gl_Position = vec4(pica_position.x, pica_position.y, "
-        "-2.0 * pica_position.z - pica_position.w, pica_position.w);";
+        "2.0 * (pica_position.z * uniforms.depth_scale_offset.x + "
+        "uniforms.depth_scale_offset.y * pica_position.w) - pica_position.w, "
+        "pica_position.w);";
     const size_t position = translatedSource.find(canonicalPosition);
     if (position != std::string::npos) {
         translatedSource.replace(position, canonicalPosition.size(),

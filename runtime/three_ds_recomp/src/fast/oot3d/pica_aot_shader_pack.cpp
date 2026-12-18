@@ -7,6 +7,7 @@
 #include <fstream>
 #include <iomanip>
 #include <limits>
+#include <set>
 #include <sstream>
 #include <tuple>
 
@@ -19,7 +20,7 @@ constexpr std::array<uint8_t, 8> kMagic{
     'O', '3', 'P', 'S', 'A', 'O', 'T', 0};
 constexpr uint32_t kSpirvMagic = 0x07230203U;
 constexpr size_t kHeaderSize = 24U;
-constexpr size_t kEntrySize = 56U;
+constexpr size_t kEntrySize = 80U;
 constexpr uint64_t kMaximumPackBytes = 512ULL * 1024ULL * 1024ULL;
 constexpr uint64_t kFnvPrime = 1099511628211ULL;
 
@@ -67,6 +68,107 @@ bool ReadU64(std::span<const uint8_t> bytes, size_t offset,
     return true;
 }
 
+bool ValidateDefines(const PicaAotShaderDefines& defines,
+                     std::string* reason = nullptr) {
+    if (defines.size() > kPicaAotMaxShaderDefines) {
+        SetError(reason, "PICA AOT shader has too many defines");
+        return false;
+    }
+    size_t total = 4U;
+    std::set<std::string_view> names;
+    for (const auto& [name, value] : defines) {
+        if (name.empty() || name.size() > 1024U || value.size() > 65536U ||
+            name.find('\0') != std::string::npos ||
+            value.find('\0') != std::string::npos ||
+            !names.insert(name).second) {
+            SetError(reason, "PICA AOT shader define is invalid");
+            return false;
+        }
+        if (name.size() > std::numeric_limits<uint32_t>::max() ||
+            value.size() > std::numeric_limits<uint32_t>::max()) {
+            SetError(reason, "PICA AOT shader define is too large");
+            return false;
+        }
+        total += 8U + name.size() + value.size();
+        if (total > kPicaAotMaxShaderDefinesBytes) {
+            SetError(reason, "PICA AOT shader defines exceed their size limit");
+            return false;
+        }
+    }
+    return true;
+}
+
+std::vector<uint8_t> EncodeDefines(const PicaAotShaderDefines& defines) {
+    std::vector<uint8_t> bytes;
+    bytes.reserve(kPicaAotMaxShaderDefinesBytes);
+    AppendU32(bytes, static_cast<uint32_t>(defines.size()));
+    for (const auto& [name, value] : defines) {
+        AppendU32(bytes, static_cast<uint32_t>(name.size()));
+        AppendU32(bytes, static_cast<uint32_t>(value.size()));
+        bytes.insert(bytes.end(), name.begin(), name.end());
+        bytes.insert(bytes.end(), value.begin(), value.end());
+    }
+    while (bytes.size() % sizeof(uint32_t) != 0U)
+        bytes.push_back(0U);
+    return bytes;
+}
+
+bool DecodeDefines(std::span<const uint8_t> bytes, uint64_t offset,
+                   uint64_t length, uint32_t expectedCount,
+                   PicaAotShaderDefines& defines) {
+    if (offset > bytes.size() || length > bytes.size() - offset ||
+        length < 4U || length > kPicaAotMaxShaderDefinesBytes ||
+        length % sizeof(uint32_t) != 0U) {
+        return false;
+    }
+    const size_t start = static_cast<size_t>(offset);
+    const size_t limit = start + static_cast<size_t>(length);
+    size_t cursor = start;
+    uint32_t count = 0;
+    if (!ReadU32(bytes, cursor, count) || count != expectedCount ||
+        count > kPicaAotMaxShaderDefines) {
+        return false;
+    }
+    cursor += 4U;
+    defines.clear();
+    defines.reserve(count);
+    size_t total = 4U;
+    for (uint32_t index = 0; index < count; ++index) {
+        uint32_t nameLength = 0;
+        uint32_t valueLength = 0;
+        if (cursor > limit || limit - cursor < 8U ||
+            !ReadU32(bytes, cursor, nameLength) ||
+            !ReadU32(bytes, cursor + 4U, valueLength)) {
+            return false;
+        }
+        cursor += 8U;
+        if (nameLength > limit - cursor ||
+            valueLength > limit - cursor - nameLength) {
+            return false;
+        }
+        std::string name(reinterpret_cast<const char*>(bytes.data() + cursor),
+                         nameLength);
+        cursor += nameLength;
+        std::string value(reinterpret_cast<const char*>(bytes.data() + cursor),
+                          valueLength);
+        cursor += valueLength;
+        total += 8U + nameLength + valueLength;
+        if (total > kPicaAotMaxShaderDefinesBytes) {
+            return false;
+        }
+        defines.emplace_back(std::move(name), std::move(value));
+    }
+    if (!ValidateDefines(defines) || cursor > limit ||
+        limit - cursor >= 4U) {
+        return false;
+    }
+    for (; cursor < limit; ++cursor) {
+        if (bytes[cursor] != 0U)
+            return false;
+    }
+    return true;
+}
+
 nlohmann::json HexSet(const std::set<uint64_t>& values) {
     nlohmann::json result = nlohmann::json::array();
     for (const uint64_t value : values)
@@ -110,6 +212,8 @@ std::string_view PicaAotShaderStageName(
         return "fragment";
     case PicaAotShaderStage::NriFragment:
         return "nri_fragment";
+    case PicaAotShaderStage::Compute:
+        return "compute";
     }
     return "unknown";
 }
@@ -126,6 +230,10 @@ bool ParsePicaAotShaderStage(std::string_view name,
     }
     if (name == "nri_fragment") {
         stage = PicaAotShaderStage::NriFragment;
+        return true;
+    }
+    if (name == "compute") {
+        stage = PicaAotShaderStage::Compute;
         return true;
     }
     return false;
@@ -147,11 +255,12 @@ bool WritePicaAotShaderPack(
 
     std::vector<PicaAotShaderBinary> ordered(shaders.begin(),
                                              shaders.end());
-    std::sort(ordered.begin(), ordered.end(), [](const auto& left,
-                                                 const auto& right) {
-        return std::tie(left.Stage, left.Source) <
-               std::tie(right.Stage, right.Source);
-    });
+    const auto keyLess = [](const PicaAotShaderBinary& left,
+                            const PicaAotShaderBinary& right) {
+        return std::tie(left.Stage, left.Source, left.Defines) <
+               std::tie(right.Stage, right.Source, right.Defines);
+    };
+    std::sort(ordered.begin(), ordered.end(), keyLess);
     std::vector<uint8_t> bytes;
     bytes.reserve(kHeaderSize + ordered.size() * kEntrySize);
     bytes.insert(bytes.end(), kMagic.begin(), kMagic.end());
@@ -162,22 +271,35 @@ bool WritePicaAotShaderPack(
     const size_t tableOffset = bytes.size();
     bytes.resize(bytes.size() + ordered.size() * kEntrySize, 0U);
 
-    std::set<std::pair<PicaAotShaderStage,
-                       PicaAotShaderSourceIdentity>> identities;
+    std::set<std::tuple<PicaAotShaderStage,
+                        PicaAotShaderSourceIdentity,
+                        PicaAotShaderDefines>> identities;
     for (size_t index = 0; index < ordered.size(); ++index) {
         const auto& shader = ordered[index];
+        std::string defineError;
         if (shader.Stage < PicaAotShaderStage::Vertex ||
-            shader.Stage > PicaAotShaderStage::NriFragment ||
+            shader.Stage > PicaAotShaderStage::Compute ||
             shader.Source.Id == 0U || shader.Source.SecondaryHash == 0U ||
             shader.Source.Size == 0U || shader.Spirv.empty() ||
             shader.Spirv.size() >
                 std::numeric_limits<uint32_t>::max() ||
             shader.Spirv.front() != kSpirvMagic ||
-            !identities.insert({shader.Stage, shader.Source}).second) {
+            !ValidateDefines(shader.Defines, &defineError) ||
+            !identities
+                 .insert({shader.Stage, shader.Source, shader.Defines})
+                 .second) {
             SetError(error,
-                     "PICA AOT shader pack contains an invalid entry");
+                     defineError.empty()
+                         ? "PICA AOT shader pack contains an invalid entry"
+                         : defineError);
             return false;
         }
+        const auto definesBytes = EncodeDefines(shader.Defines);
+        const uint64_t definesOffset = bytes.size();
+        const uint64_t definesLength = definesBytes.size();
+        const uint64_t definesHash = HashBytes(definesBytes, 1469598103934665603ULL);
+        bytes.insert(bytes.end(), definesBytes.begin(), definesBytes.end());
+
         const uint64_t byteOffset = bytes.size();
         const auto spirvBytes = std::as_bytes(
             std::span(shader.Spirv.data(), shader.Spirv.size()));
@@ -203,9 +325,13 @@ bool WritePicaAotShaderPack(
         AppendU64(entry, shader.Source.Size);
         AppendU32(entry,
                   static_cast<uint32_t>(shader.Spirv.size()));
-        AppendU32(entry, 0U);
+        AppendU32(entry,
+                  static_cast<uint32_t>(shader.Defines.size()));
         AppendU64(entry, byteOffset);
         AppendU64(entry, binaryHash);
+        AppendU64(entry, definesOffset);
+        AppendU64(entry, definesLength);
+        AppendU64(entry, definesHash);
         std::copy(entry.begin(), entry.end(),
                   bytes.begin() + tableOffset + index * kEntrySize);
     }
@@ -295,30 +421,59 @@ bool PicaAotShaderPack::Load(const std::filesystem::path& path,
     for (uint32_t index = 0; index < entryCount; ++index) {
         const size_t base = kHeaderSize + index * kEntrySize;
         uint32_t stageValue = 0;
+        uint32_t reserved = 0;
         uint64_t id = 0;
         uint64_t secondary = 0;
         uint64_t sourceSize = 0;
         uint32_t wordCount = 0;
+        uint32_t definesCount = 0;
         uint64_t byteOffset = 0;
         uint64_t expectedHash = 0;
+        uint64_t definesOffset = 0;
+        uint64_t definesLength = 0;
+        uint64_t expectedDefinesHash = 0;
         if (!ReadU32(bytes, base, stageValue) ||
+            !ReadU32(bytes, base + 4U, reserved) ||
             !ReadU64(bytes, base + 8U, id) ||
             !ReadU64(bytes, base + 16U, secondary) ||
             !ReadU64(bytes, base + 24U, sourceSize) ||
             !ReadU32(bytes, base + 32U, wordCount) ||
+            !ReadU32(bytes, base + 36U, definesCount) ||
             !ReadU64(bytes, base + 40U, byteOffset) ||
             !ReadU64(bytes, base + 48U, expectedHash) ||
+            !ReadU64(bytes, base + 56U, definesOffset) ||
+            !ReadU64(bytes, base + 64U, definesLength) ||
+            !ReadU64(bytes, base + 72U, expectedDefinesHash) ||
+            reserved != 0U ||
             stageValue < static_cast<uint32_t>(
                              PicaAotShaderStage::Vertex) ||
             stageValue > static_cast<uint32_t>(
-                             PicaAotShaderStage::NriFragment) ||
+                             PicaAotShaderStage::Compute) ||
             id == 0U || secondary == 0U || sourceSize == 0U ||
             wordCount == 0U || byteOffset % 4U != 0U ||
+            definesOffset % 4U != 0U ||
             byteOffset < payloadOffset ||
             byteOffset > bytes.size() ||
             static_cast<uint64_t>(wordCount) * 4U >
-                bytes.size() - byteOffset) {
+                bytes.size() - byteOffset ||
+            definesOffset < payloadOffset ||
+            definesOffset > bytes.size() ||
+            definesLength > bytes.size() - definesOffset) {
             SetError(error, "PICA AOT shader pack entry is invalid");
+            return false;
+        }
+        const auto definesBytes = std::span(
+            bytes.data() + static_cast<size_t>(definesOffset),
+            static_cast<size_t>(definesLength));
+        if (HashBytes(definesBytes, 1469598103934665603ULL) !=
+            expectedDefinesHash) {
+            SetError(error, "PICA AOT shader defines checksum is invalid");
+            return false;
+        }
+        PicaAotShaderDefines defines;
+        if (!DecodeDefines(bytes, definesOffset, definesLength,
+                           definesCount, defines)) {
+            SetError(error, "PICA AOT shader defines are invalid");
             return false;
         }
         const auto binary = std::span(
@@ -329,13 +484,15 @@ bool PicaAotShaderPack::Load(const std::filesystem::path& path,
             SetError(error, "PICA AOT shader binary checksum is invalid");
             return false;
         }
-        const Key key{
+        Key key{
             static_cast<PicaAotShaderStage>(stageValue),
             {id, secondary, sourceSize},
+            std::move(defines),
         };
         if (!entries.emplace(
-                 key, Range{static_cast<size_t>(byteOffset) / 4U,
-                            wordCount})
+                 std::move(key),
+                 Range{static_cast<size_t>(byteOffset) / 4U,
+                       wordCount})
                  .second) {
             SetError(error, "PICA AOT shader pack has duplicate entries");
             return false;
@@ -356,14 +513,16 @@ void PicaAotShaderPack::Clear() {
 }
 
 std::span<const uint32_t> PicaAotShaderPack::Find(
-    PicaAotShaderStage stage, std::string_view source) const noexcept {
-    return Find(stage, IdentifyPicaAotShaderSource(source));
+    PicaAotShaderStage stage, std::string_view source,
+    const PicaAotShaderDefines& defines) const noexcept {
+    return Find(stage, IdentifyPicaAotShaderSource(source), defines);
 }
 
 std::span<const uint32_t> PicaAotShaderPack::Find(
     PicaAotShaderStage stage,
-    const PicaAotShaderSourceIdentity& source) const noexcept {
-    const auto found = mEntries.find({stage, source});
+    const PicaAotShaderSourceIdentity& source,
+    const PicaAotShaderDefines& defines) const noexcept {
+    const auto found = mEntries.find({stage, source, defines});
     if (found == mEntries.end() ||
         found->second.WordOffset > mWords.size() ||
         found->second.WordCount >
@@ -405,8 +564,8 @@ void PicaEffectiveShaderInventory::Observe(
     PicaAotShaderStage stage, std::string_view source,
     uint32_t descriptorSchemaVersion,
     uint64_t canonicalPipelineId, uint64_t effectiveShaderKey,
-    uint64_t settingsRevision) {
-    if (!Enabled() || source.empty())
+    uint64_t settingsRevision, const PicaAotShaderDefines& defines) {
+    if (!Enabled() || source.empty() || !ValidateDefines(defines))
         return;
     if (descriptorSchemaVersion == 0U) {
         mDescriptorSchemaMismatch = true;
@@ -417,13 +576,15 @@ void PicaEffectiveShaderInventory::Observe(
     }
     const auto identity = IdentifyPicaAotShaderSource(source);
     auto [found, inserted] = mEntries.try_emplace(
-        std::pair{stage, identity.Id});
+        InventoryKey{stage, identity.Id, defines});
     auto& entry = found->second;
     if (inserted) {
         entry.Stage = stage;
         entry.Identity = identity;
+        entry.Defines = defines;
         entry.Source.assign(source);
-    } else if (entry.Identity != identity || entry.Source != source) {
+    } else if (entry.Identity != identity || entry.Source != source ||
+               entry.Defines != defines) {
         return;
     }
     ++entry.ObservationCount;
@@ -448,12 +609,16 @@ bool PicaEffectiveShaderInventory::Finish(std::string* error) {
     }
     nlohmann::json shaders = nlohmann::json::array();
     for (const auto& [key, entry] : mEntries) {
+        nlohmann::json defines = nlohmann::json::array();
+        for (const auto& [name, value] : entry.Defines)
+            defines.push_back({{"name", name}, {"value", value}});
         shaders.push_back({
             {"stage", PicaAotShaderStageName(entry.Stage)},
             {"source_id", FormatPicaAotShaderId(entry.Identity.Id)},
             {"secondary_hash",
              FormatPicaAotShaderId(entry.Identity.SecondaryHash)},
             {"source_size", entry.Identity.Size},
+            {"defines", std::move(defines)},
             {"observation_count", entry.ObservationCount},
             {"canonical_pipeline_ids",
              HexSet(entry.CanonicalPipelineIds)},

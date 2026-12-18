@@ -1,6 +1,7 @@
 #include "fast/oot3d/pica_aot_shader_pack.h"
 #include "fast/oot3d/pica_scanout_effects.h"
 #include "fast/oot3d/builtin_pass_shaders.h"
+#include "fast/renderer3ds/pica_surface_lighting_shader.h"
 
 #include <algorithm>
 #include <atomic>
@@ -12,11 +13,13 @@
 #include <limits>
 #include <map>
 #include <mutex>
+#include <set>
 #include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <thread>
+#include <tuple>
 #include <vector>
 
 #include <nlohmann/json.hpp>
@@ -93,17 +96,94 @@ uint64_t HashWords(std::span<const uint32_t> words) {
     return hash == 0U ? 1U : hash;
 }
 
+void CheckDefines(const Fast::Oot3d::PicaAotShaderDefines& defines) {
+    using namespace Fast::Oot3d;
+    if (defines.size() > kPicaAotMaxShaderDefines)
+        throw std::runtime_error("shader has too many defines");
+    size_t total = 4U;
+    std::set<std::string_view> names;
+    for (const auto& [name, value] : defines) {
+        if (name.empty() || name.size() > 1024U || value.size() > 65536U ||
+            name.find('\0') != std::string::npos ||
+            value.find('\0') != std::string::npos ||
+            !names.insert(name).second)
+            throw std::runtime_error("shader define is invalid");
+        total += 8U + name.size() + value.size();
+        if (total > kPicaAotMaxShaderDefinesBytes)
+            throw std::runtime_error("shader defines exceed size limit");
+    }
+}
+
+Fast::Oot3d::PicaAotShaderDefines ParseInventoryDefines(
+    const nlohmann::json& input, const std::filesystem::path& path) {
+    using namespace Fast::Oot3d;
+    PicaAotShaderDefines defines;
+    const auto iterator = input.find("defines");
+    if (iterator == input.end()) return defines;
+    if (!iterator->is_array())
+        throw std::runtime_error("shader defines are not an array: " + path.string());
+    for (const auto& entry : *iterator) {
+        if (!entry.is_object() || !entry.contains("name") ||
+            !entry.contains("value") || !entry.at("name").is_string() ||
+            !entry.at("value").is_string())
+            throw std::runtime_error("shader define entry is invalid: " + path.string());
+        defines.emplace_back(entry.at("name").get<std::string>(),
+                             entry.at("value").get<std::string>());
+    }
+    try {
+        CheckDefines(defines);
+    } catch (const std::exception& exception) {
+        throw std::runtime_error(std::string("inventory ") + exception.what() + ": " +
+                                 path.string());
+    }
+    return defines;
+}
+
+nlohmann::json EncodeDefines(const Fast::Oot3d::PicaAotShaderDefines& defines) {
+    nlohmann::json result = nlohmann::json::array();
+    for (const auto& [name, value] : defines)
+        result.push_back({{"name", name}, {"value", value}});
+    return result;
+}
+
+Fast::Oot3d::PicaAotShaderStage AotStageFromSpirv(
+    Fast::Renderer::SpirvStage stage) {
+    switch (stage) {
+        case Fast::Renderer::SpirvStage::Vertex:
+            return Fast::Oot3d::PicaAotShaderStage::Vertex;
+        case Fast::Renderer::SpirvStage::Fragment:
+            return Fast::Oot3d::PicaAotShaderStage::Fragment;
+        case Fast::Renderer::SpirvStage::Compute:
+            return Fast::Oot3d::PicaAotShaderStage::Compute;
+    }
+    throw std::runtime_error("unsupported renderer shader stage");
+}
+
 std::vector<uint32_t> CompileShader(
     shaderc::Compiler& compiler, const std::string& source,
-    Fast::Oot3d::PicaAotShaderStage stage,
-    const std::string& sourceName) {
+    Fast::Oot3d::PicaAotShaderStage stage, const std::string& sourceName,
+    const Fast::Oot3d::PicaAotShaderDefines& defines, bool passShader) {
     shaderc::CompileOptions options;
-    options.SetTargetEnvironment(shaderc_target_env_vulkan,
-                                 shaderc_env_version_vulkan_1_1);
+    options.SetTargetEnvironment(
+        shaderc_target_env_vulkan,
+        passShader ? shaderc_env_version_vulkan_1_2
+                   : shaderc_env_version_vulkan_1_1);
     options.SetOptimizationLevel(shaderc_optimization_level_performance);
-    const auto kind = stage == Fast::Oot3d::PicaAotShaderStage::Vertex
-                          ? shaderc_vertex_shader
-                          : shaderc_fragment_shader;
+    for (const auto& [name, value] : defines)
+        options.AddMacroDefinition(name, value);
+    shaderc_shader_kind kind = shaderc_fragment_shader;
+    switch (stage) {
+        case Fast::Oot3d::PicaAotShaderStage::Vertex:
+            kind = shaderc_vertex_shader;
+            break;
+        case Fast::Oot3d::PicaAotShaderStage::Compute:
+            kind = shaderc_compute_shader;
+            break;
+        case Fast::Oot3d::PicaAotShaderStage::Fragment:
+        case Fast::Oot3d::PicaAotShaderStage::NriFragment:
+            kind = shaderc_fragment_shader;
+            break;
+    }
     const auto result = compiler.CompileGlslToSpv(
         source, kind, sourceName.c_str(), "main", options);
     if (result.GetCompilationStatus() !=
@@ -170,8 +250,10 @@ int main(int argc, char** argv) {
         }
         uint32_t schema = 0U;
         nlohmann::json inputs = nlohmann::json::array();
-        std::map<std::pair<std::string, std::string>, std::string>
-            uniqueSources;
+        using SourceKey =
+            std::tuple<std::string, std::string, PicaAotShaderDefines>;
+        std::map<SourceKey, std::string> uniqueSources;
+        std::map<SourceKey, bool> rendererPassSources;
         for (const auto& inventoryPath : options.Inventories) {
             const auto inventory = ReadJson(inventoryPath);
             if (inventory.value("format", std::string{}) !=
@@ -196,10 +278,20 @@ int main(int argc, char** argv) {
                     "effective shader inventories use different descriptor schemas");
 
             for (const auto& input : inventory.at("shaders")) {
-                const std::string stage = input.at("stage");
-                const std::string sourceId = input.at("source_id");
-                const std::string source = input.at("source");
-                const auto key = std::pair{stage, sourceId};
+                if (!input.is_object() || !input.contains("stage") ||
+                    !input.contains("source_id") ||
+                    !input.contains("source") || !input.at("stage").is_string() ||
+                    !input.at("source_id").is_string() ||
+                    !input.at("source").is_string()) {
+                    throw std::runtime_error(
+                        "effective shader inventory entry is invalid: " +
+                        inventoryPath.string());
+                }
+                const std::string stage = input.at("stage").get<std::string>();
+                const std::string sourceId = input.at("source_id").get<std::string>();
+                const std::string source = input.at("source").get<std::string>();
+                const auto defines = ParseInventoryDefines(input, inventoryPath);
+                const auto key = std::make_tuple(stage, sourceId, defines);
                 const auto [found, inserted] =
                     uniqueSources.emplace(key, source);
                 if (!inserted && found->second != source) {
@@ -207,8 +299,12 @@ int main(int argc, char** argv) {
                         "shader source identity collision while merging inventories: " +
                         stage + ":" + sourceId);
                 }
-                if (inserted)
-                    inputs.push_back(input);
+                if (inserted) {
+                    nlohmann::json normalized = input;
+                    normalized["defines"] = EncodeDefines(defines);
+                    inputs.push_back(std::move(normalized));
+                    rendererPassSources[key] = false;
+                }
             }
         }
         if (inputs.empty() ||
@@ -217,30 +313,69 @@ int main(int argc, char** argv) {
                 "effective shader inventory merge is empty or too large");
 
         // Renderer-owned sources accompany every seed, without needing a game
-        // capture. Explicit mode zero keeps developer diagnostics out of Forge.
+        // capture. Explicit scanout diagnostic modes 0..7 cover the optional
+        // TRIAEVUM_GUIDE_DIAGNOSTIC_VIEW runtime variants.
+        std::vector<std::string> capturedVertexSources;
+        for (const auto& input : inputs)
+            if (input.at("stage").get<std::string>() == "vertex")
+                capturedVertexSources.push_back(input.at("source").get<std::string>());
         const size_t capturedSources = inputs.size();
         const auto appendRendererSource = [&](PicaAotShaderStage stage,
-                                              const std::string& source) {
+                                              const std::string& source,
+                                              const Fast::Renderer::ShaderDefines& defines) {
             const auto identity = IdentifyPicaAotShaderSource(source);
             const std::string stageName(PicaAotShaderStageName(stage));
             const auto sourceId = FormatPicaAotShaderId(identity.Id);
-            const auto [found, inserted] = uniqueSources.emplace(
-                std::pair{stageName, sourceId}, source);
+            PicaAotShaderDefines aotDefines(defines.begin(), defines.end());
+            CheckDefines(aotDefines);
+            const auto key = std::make_tuple(stageName, sourceId, aotDefines);
+            const auto [found, inserted] = uniqueSources.emplace(key, source);
             if (!inserted && found->second != source)
                 throw std::runtime_error("renderer shader source identity collision");
+            rendererPassSources[key] = true;
             if (inserted)
                 inputs.push_back({{"stage", stageName}, {"source_id", sourceId},
                     {"secondary_hash", FormatPicaAotShaderId(identity.SecondaryHash)},
-                    {"source_size", identity.Size}, {"source", source}});
+                    {"source_size", identity.Size},
+                    {"defines", EncodeDefines(aotDefines)}, {"source", source}});
         };
-        appendRendererSource(PicaAotShaderStage::Vertex, BuildPicaScanoutVertexShader());
-        appendRendererSource(PicaAotShaderStage::Fragment, BuildPicaScanoutFragmentShader(false, 0));
+        appendRendererSource(PicaAotShaderStage::Vertex, BuildPicaScanoutVertexShader(), {});
+        for (int mode = 0; mode <= 7; ++mode) {
+            appendRendererSource(PicaAotShaderStage::Fragment,
+                                 BuildPicaScanoutFragmentShader(false, mode), {});
+            appendRendererSource(PicaAotShaderStage::Fragment,
+                                 BuildPicaScanoutFragmentShader(true, mode), {});
+        }
+        appendRendererSource(PicaAotShaderStage::Fragment,
+                             Fast::Renderer3ds::kPicaSurfaceLightingFragmentShader, {});
+        for (const auto& vertexSource : capturedVertexSources) {
+            const auto hooks =
+                Fast::Renderer3ds::DerivePicaSurfaceLightingVertexHookLayout(vertexSource);
+            if (!hooks.ValidFor(vertexSource)) continue;
+            const auto variant =
+                Fast::Renderer3ds::BuildPicaSurfaceLightingVertexShader(vertexSource, hooks);
+            if (!variant.empty())
+                appendRendererSource(PicaAotShaderStage::Vertex, variant, {});
+        }
+        for (const auto& shader : BuildBuiltinPassShaders()) {
+            appendRendererSource(AotStageFromSpirv(shader.Stage), shader.Source,
+                                 shader.Defines);
+        }
         const size_t rendererSourcesAdded = inputs.size() - capturedSources;
 
-        std::sort(inputs.begin(), inputs.end(), [](const auto& left,
-                                                   const auto& right) {
-            return std::tie(left.at("stage"), left.at("source_id")) <
-                   std::tie(right.at("stage"), right.at("source_id"));
+        const auto definesKey = [](const nlohmann::json& entry) {
+            return entry.contains("defines")
+                       ? entry.at("defines").dump()
+                       : std::string{};
+        };
+        std::sort(inputs.begin(), inputs.end(),
+                  [&](const nlohmann::json& left, const nlohmann::json& right) {
+            return std::make_tuple(left.at("stage").get<std::string>(),
+                                   left.at("source_id").get<std::string>(),
+                                   definesKey(left)) <
+                   std::make_tuple(right.at("stage").get<std::string>(),
+                                   right.at("source_id").get<std::string>(),
+                                   definesKey(right));
         });
         if (!options.MergedInventory.empty()) {
             const nlohmann::json merged = {
@@ -268,6 +403,8 @@ int main(int argc, char** argv) {
             std::string Source;
             std::string SourceName;
             PicaAotShaderSourceIdentity Identity;
+            PicaAotShaderDefines Defines;
+            bool PassShader = false;
             std::vector<uint32_t> Spirv;
             bool FromCache = false;
         };
@@ -280,11 +417,12 @@ int main(int argc, char** argv) {
         for (size_t i = 0; i < inputs.size(); ++i) {
             const auto& input = inputs[i];
             auto& task = tasks[i];
-            task.StageName = input.at("stage");
+            task.StageName = input.at("stage").get<std::string>();
             if (!ParsePicaAotShaderStage(task.StageName, task.Stage))
                 throw std::runtime_error("unknown shader stage: " +
                                          task.StageName);
-            task.Source = input.at("source");
+            task.Source = input.at("source").get<std::string>();
+            task.Defines = ParseInventoryDefines(input, "<merged>");
             task.Identity = IdentifyPicaAotShaderSource(task.Source);
             if (input.value("source_id", std::string{}) !=
                     FormatPicaAotShaderId(task.Identity.Id) ||
@@ -294,14 +432,20 @@ int main(int argc, char** argv) {
                 throw std::runtime_error(
                     "shader source identity does not match inventory");
             }
+            const SourceKey key{task.StageName,
+                                FormatPicaAotShaderId(task.Identity.Id),
+                                task.Defines};
+            task.PassShader = rendererPassSources[key];
+            const auto extension =
+                task.Stage == PicaAotShaderStage::Vertex ? ".vert" :
+                task.Stage == PicaAotShaderStage::Compute ? ".comp" : ".frag";
             task.SourceName =
                 "pica_" + task.StageName + "_" +
-                FormatPicaAotShaderId(task.Identity.Id) +
-                (task.Stage == PicaAotShaderStage::Vertex ? ".vert" :
-                                                           ".frag");
+                FormatPicaAotShaderId(task.Identity.Id) + extension;
 
             if (hasCache) {
-                const auto cachedSpirv = existingPack.Find(task.Stage, task.Identity);
+                const auto cachedSpirv = existingPack.Find(
+                    task.Stage, task.Identity, task.Defines);
                 if (!cachedSpirv.empty()) {
                     task.Spirv.assign(cachedSpirv.begin(), cachedSpirv.end());
                     task.FromCache = true;
@@ -336,7 +480,10 @@ int main(int argc, char** argv) {
                     const size_t taskIndex = compilationIndices[job];
                     auto& task = tasks[taskIndex];
                     try {
-                        task.Spirv = CompileShader(compiler, task.Source, task.Stage, task.SourceName);
+                        task.Spirv = CompileShader(compiler, task.Source,
+                                                   task.Stage, task.SourceName,
+                                                   task.Defines,
+                                                   task.PassShader);
                     } catch (const std::exception& exception) {
                         std::lock_guard<std::mutex> lock(errorMutex);
                         if (!compilationFailed.load(std::memory_order_relaxed)) {
@@ -379,10 +526,14 @@ int main(int argc, char** argv) {
                 {"secondary_hash",
                  FormatPicaAotShaderId(task.Identity.SecondaryHash)},
                 {"source_size", task.Identity.Size},
+                {"defines", EncodeDefines(task.Defines)},
+                {"compile_profile", task.PassShader ? "vulkan1.2/performance"
+                                                    : "vulkan1.1/performance"},
                 {"spirv_words", task.Spirv.size()},
                 {"spirv_hash", FormatPicaAotShaderId(spirvHash)},
             });
-            binaries.push_back({task.Stage, task.Identity, std::move(task.Spirv)});
+            binaries.push_back({task.Stage, task.Identity,
+                                std::move(task.Spirv), std::move(task.Defines)});
         }
 
         std::string error;
@@ -399,7 +550,8 @@ int main(int argc, char** argv) {
         }
         for (const auto& binary : binaries) {
             const auto found = verification.Find(binary.Stage,
-                                                 binary.Source);
+                                                 binary.Source,
+                                                 binary.Defines);
             if (found.size() != binary.Spirv.size() ||
                 !std::equal(found.begin(), found.end(),
                             binary.Spirv.begin())) {

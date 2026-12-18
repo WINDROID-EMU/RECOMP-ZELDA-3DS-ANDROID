@@ -373,10 +373,15 @@ uint32_t FindMemoryType(VkPhysicalDevice physicalDevice, uint32_t mask,
 VkShaderModule Compile(Renderer::CachedPassShaderCompiler& shaders, VkDevice device, const char* source,
                        Renderer::SpirvStage kind, const char* name,
                        const char* defineName = nullptr,
-                       const char* defineValue = nullptr) {
+                       const char* defineValue = nullptr,
+                       const char* defineName2 = nullptr,
+                       const char* defineValue2 = nullptr) {
     Renderer::ShaderDefines defines;
     if (defineName != nullptr && defineValue != nullptr) {
         defines.emplace_back(defineName, defineValue);
+    }
+    if (defineName2 != nullptr && defineValue2 != nullptr) {
+        defines.emplace_back(defineName2, defineValue2);
     }
     const auto words = shaders.Resolve(source, kind, name, defines);
     VkShaderModuleCreateInfo info{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
@@ -423,7 +428,7 @@ struct InteractiveGrassPass::Impl {
     VkDescriptorPool DescriptorPool = VK_NULL_HANDLE;
     std::array<VkDescriptorSet, 2> DescriptorSets{};
     VkPipelineLayout PipelineLayout = VK_NULL_HANDLE;
-    std::array<VkPipeline, 2> Pipelines{};
+    std::array<VkPipeline, 4> Pipelines{};
     struct BufferSlot {
         VkBuffer Buffer = VK_NULL_HANDLE;
         VkDeviceMemory Memory = VK_NULL_HANDLE;
@@ -545,7 +550,7 @@ bool InteractiveGrassPass::Initialize(VkPhysicalDevice physicalDevice,
         const auto fragmentSource = BuildGrassFragmentShader();
         VkShaderModule vertex = Compile(shaders, device, vertexSource.c_str(),
                                         Renderer::SpirvStage::Vertex, "interactive_grass.vert");
-        std::array<VkShaderModule, 2> fragments{};
+        std::array<VkShaderModule, 4> fragments{};
         try {
             fragments[0] = Compile(
                 shaders, device, fragmentSource.c_str(), Renderer::SpirvStage::Fragment,
@@ -555,6 +560,16 @@ bool InteractiveGrassPass::Initialize(VkPhysicalDevice physicalDevice,
                 shaders, device, fragmentSource.c_str(), Renderer::SpirvStage::Fragment,
                 "interactive_grass_instrumented.frag",
                 "GRASS_AUXILIARY_OUTPUTS", "1");
+            fragments[2] = Compile(
+                shaders, device, fragmentSource.c_str(), Renderer::SpirvStage::Fragment,
+                "interactive_grass_canonical_wbuffer.frag",
+                "GRASS_AUXILIARY_OUTPUTS", "0",
+                "GRASS_W_BUFFER_DEPTH", "1");
+            fragments[3] = Compile(
+                shaders, device, fragmentSource.c_str(), Renderer::SpirvStage::Fragment,
+                "interactive_grass_instrumented_wbuffer.frag",
+                "GRASS_AUXILIARY_OUTPUTS", "1",
+                "GRASS_W_BUFFER_DEPTH", "1");
             const std::array<VkDescriptorSetLayoutBinding, 4> environmentBindings{{
                 {0U, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1U, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
                 {1U, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1U, VK_SHADER_STAGE_VERTEX_BIT, nullptr},
@@ -730,16 +745,17 @@ bool InteractiveGrassPass::Initialize(VkPhysicalDevice physicalDevice,
             const std::array<VkRenderPass, 2> renderPasses{
                 canonicalRenderPass, instrumentedRenderPass};
             for (size_t index = 0U; index < mImpl->Pipelines.size(); ++index) {
+                const size_t attachmentIndex = index % 2U;
                 stages[1].module = fragments[index];
-                blend.attachmentCount = attachmentCounts[index];
+                blend.attachmentCount = attachmentCounts[attachmentIndex];
                 if (dynamicRendering) {
-                    rendering.colorAttachmentCount = attachmentCounts[index];
+                    rendering.colorAttachmentCount = attachmentCounts[attachmentIndex];
                 } else {
-                    if (renderPasses[index] == VK_NULL_HANDLE) {
+                    if (renderPasses[attachmentIndex] == VK_NULL_HANDLE) {
                         throw std::runtime_error(
                             "interactive grass render pass is unavailable");
                     }
-                    pipeline.renderPass = renderPasses[index];
+                    pipeline.renderPass = renderPasses[attachmentIndex];
                 }
                 if (vkCreateGraphicsPipelines(
                         device, VK_NULL_HANDLE, 1, &pipeline, nullptr,
@@ -836,9 +852,10 @@ bool InteractiveGrassPass::Prepare(VkCommandBuffer commandBuffer, uint32_t width
     if (settings.Quality == GrassQuality::Off) {
         return finish(GrassRenderStatus::Disabled, false);
     }
-    if (mImpl->Pipelines[0] == VK_NULL_HANDLE ||
-        mImpl->Pipelines[1] == VK_NULL_HANDLE) {
-        return finish(GrassRenderStatus::PipelineUnavailable, false);
+    for (const auto pipeline : mImpl->Pipelines) {
+        if (pipeline == VK_NULL_HANDLE) {
+            return finish(GrassRenderStatus::PipelineUnavailable, false);
+        }
     }
     if (!view.CameraAvailable) {
         return finish(GrassRenderStatus::CameraUnavailable, false);
@@ -1474,20 +1491,19 @@ bool InteractiveGrassPass::DrawPrepared(
     VkCommandBuffer commandBuffer, uint32_t width, uint32_t height,
     const EffectGeometryProviderPlan& providerPlan,
     const PicaAttachmentRequirements& attachments) {
-    const size_t pipelineIndex = attachments.NativeColorOnly() ? 0U : 1U;
-    const VkPipeline pipeline = mImpl->Pipelines[pipelineIndex];
+    const size_t attachmentPipelineIndex = attachments.NativeColorOnly() ? 0U : 1U;
     if (!providerPlan.Valid() ||
         providerPlan.Stage() != EffectStage::BeforeTransparent ||
         !providerPlan.ProducesExtensionGeometry() ||
         !providerPlan.ExportsExtensionGeometry() ||
         !mImpl->Prepared ||
         mImpl->PreparedInstanceBuffer == VK_NULL_HANDLE ||
-        pipeline == VK_NULL_HANDLE ||
+        mImpl->Pipelines[attachmentPipelineIndex] == VK_NULL_HANDLE ||
+        mImpl->Pipelines[attachmentPipelineIndex + 2U] == VK_NULL_HANDLE ||
         commandBuffer == VK_NULL_HANDLE) {
         return false;
     }
     const size_t slotIndex = mImpl->PreparedFrameSlot % mImpl->DescriptorSets.size();
-    vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
     vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, mImpl->PipelineLayout, 0U, 1U,
                             &mImpl->DescriptorSets[slotIndex], 0U, nullptr);
     const VkDeviceSize offset = 0U;
@@ -1498,6 +1514,10 @@ bool InteractiveGrassPass::DrawPrepared(
     vkCmdSetViewport(commandBuffer, 0U, 1U, &viewport);
     vkCmdSetScissor(commandBuffer, 0U, 1U, &scissor);
     for (const auto& batch : mImpl->Batches) {
+        const size_t pipelineIndex =
+            attachmentPipelineIndex + (batch.Push.DepthState[2] > 0.5F ? 2U : 0U);
+        vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                          mImpl->Pipelines[pipelineIndex]);
         vkCmdPushConstants(commandBuffer, mImpl->PipelineLayout,
                            VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0U, sizeof(batch.Push),
                            &batch.Push);

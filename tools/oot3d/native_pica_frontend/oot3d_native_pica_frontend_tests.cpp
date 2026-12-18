@@ -620,8 +620,8 @@ int main() {
                     generatedFragment.Hooks.Offset(
                         Oot3d::Renderer::PicaShaderHook::BeforeDepth),
                     std::string_view(
-                        "    float pica_z_over_w").size()) ==
-                    "    float pica_z_over_w" &&
+                        "    float pica_depth").size()) ==
+                    "    float pica_depth" &&
                 generatedFragment.Source.find("combiner_output = vec4") !=
                     std::string::npos &&
                 generatedFragment.Source.find("pica_color = vec4") !=

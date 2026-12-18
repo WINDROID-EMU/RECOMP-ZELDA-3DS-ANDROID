@@ -17,7 +17,8 @@ Destination SameValueEnum(Source source) {
 
 std::array<uint8_t, Fast::Oot3d::kPicaPackedVertexUniformSize>
 PackVertexUniforms(
-    const Oot3dPicaVertexUniformState& uniforms, bool flipViewport) {
+    const Oot3dPicaVertexUniformState& uniforms, bool flipViewport,
+    const Oot3dPicaViewportState& viewport) {
     std::array<uint8_t, Fast::Oot3d::kPicaPackedVertexUniformSize> bytes{};
     std::memcpy(bytes.data() +
                     Fast::Oot3d::kPicaPackedVertexBooleanMaskOffset,
@@ -27,6 +28,12 @@ PackVertexUniforms(
     std::memcpy(bytes.data() +
                     Fast::Oot3d::kPicaPackedVertexFlipViewportOffset,
                 &flip, sizeof(flip));
+    std::memcpy(bytes.data() +
+                    Fast::Oot3d::kPicaPackedVertexDepthScaleOffset,
+                &viewport.DepthRange, sizeof(viewport.DepthRange));
+    std::memcpy(bytes.data() +
+                    Fast::Oot3d::kPicaPackedVertexDepthOffsetOffset,
+                &viewport.NearPlane, sizeof(viewport.NearPlane));
     std::memcpy(bytes.data() + Fast::Oot3d::kPicaPackedVertexIntegerOffset,
                 uniforms.Integers.data(),
                 sizeof(uniforms.Integers));
@@ -161,7 +168,8 @@ bool SubmitOot3dPicaVulkanDrawPlan(
     const auto& blendConstantColor = overrides != nullptr && overrides->BlendConstantColor != nullptr
                                          ? *overrides->BlendConstantColor
                                          : plan.State.OutputMerger.Blend.ConstantColor;
-    const auto vertexUniforms = PackVertexUniforms(vertexUniformState, plan.State.Framebuffer.Flipped);
+    const auto vertexUniforms =
+        PackVertexUniforms(vertexUniformState, plan.State.Framebuffer.Flipped, viewport);
     const auto fragmentUniforms =
         PackFragmentUniforms(fragmentUniformState, viewport);
     if (timing != nullptr) {

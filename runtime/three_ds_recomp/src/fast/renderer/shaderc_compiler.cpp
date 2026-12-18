@@ -1,4 +1,6 @@
 #include "fast/renderer/shaderc_compiler.h"
+#include "fast/oot3d/pica_aot_shader_pack.h"
+#include "three_ds_recomp/native_render_control.h"
 #if defined(_WIN32) && !defined(SHADERC_SHAREDLIB)
 // The Windows backend links shaderc_shared. Without dllimport, taking a
 // function address identifies an EXE import thunk, incorrectly binding the
@@ -10,10 +12,15 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cstdio>
 #include <fstream>
 #include <set>
 #include <sstream>
 #include <stdexcept>
+
+#ifndef NATIVE_FALLBACK
+#define NATIVE_FALLBACK(...) ((void)0)
+#endif
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -147,6 +154,14 @@ std::vector<uint32_t> CompileShadercSpirv(std::string_view source, SpirvStage st
 void CachedPassShaderCompiler::Configure(std::filesystem::path directory) {
     mDirectory = std::move(directory);
     mVariants.clear();
+    mAotHits = 0;
+    mAotMisses = 0;
+    mAotFallbacks = 0;
+}
+
+void CachedPassShaderCompiler::SetAotShaderPack(
+    const Oot3d::PicaAotShaderPack* pack) {
+    mAotShaderPack = pack;
 }
 
 bool CachedPassShaderCompiler::Enabled() const {
@@ -155,6 +170,37 @@ bool CachedPassShaderCompiler::Enabled() const {
 
 std::vector<uint32_t> CachedPassShaderCompiler::Resolve(
     std::string_view source, SpirvStage stage, const char* name, const ShaderDefines& defines) {
+    if (ThreeDsRecomp::Renderer::NativeRenderControl::IsNativeRenderEnabled() &&
+        mAotShaderPack != nullptr && mAotShaderPack->Loaded()) {
+        Oot3d::PicaAotShaderStage aotStage{};
+        bool representable = true;
+        switch (stage) {
+            case SpirvStage::Vertex: aotStage = Oot3d::PicaAotShaderStage::Vertex; break;
+            case SpirvStage::Fragment: aotStage = Oot3d::PicaAotShaderStage::Fragment; break;
+            case SpirvStage::Compute: aotStage = Oot3d::PicaAotShaderStage::Compute; break;
+            default: representable = false; break;
+        }
+        if (representable) {
+            Oot3d::PicaAotShaderDefines aotDefines(defines.begin(), defines.end());
+            const auto binary = mAotShaderPack->Find(aotStage, source, aotDefines);
+            if (!binary.empty()) {
+                ++mAotHits;
+                return {binary.begin(), binary.end()};
+            }
+            ++mAotMisses;
+            if (mAotMisses <= 16U || (mAotMisses % 256U == 0U)) {
+                const auto identity = Oot3d::IdentifyPicaAotShaderSource(source);
+                std::fprintf(stderr,
+                             "TRIAEVUM_PASS_SHADER_AOT_MISS stage=%s source=%s name=%s "
+                             "hits=%llu misses=%llu\n",
+                             std::string(Oot3d::PicaAotShaderStageName(aotStage)).c_str(),
+                             Oot3d::FormatPicaAotShaderId(identity.Id).c_str(),
+                             name ? name : "unnamed",
+                             static_cast<unsigned long long>(mAotHits),
+                             static_cast<unsigned long long>(mAotMisses));
+            }
+        }
+    }
     std::string variant = "/pass-vulkan1.2/performance/main/v1";
     for (const auto& [key, value] : defines)
         variant += "/" + std::to_string(key.size()) + ":" + key +
@@ -164,7 +210,16 @@ std::vector<uint32_t> CachedPassShaderCompiler::Resolve(
         const auto& compiler = ShadercCompilerContract();
         entry->second.Configure(mDirectory, compiler.empty() ? std::string{} : compiler + variant);
     }
-    return entry->second.Resolve(source, stage, [&] {
+    return entry->second.Resolve(source, stage, [&, name] {
+        ++mAotFallbacks;
+        if (mAotFallbacks <= 16U || (mAotFallbacks % 256U == 0U)) {
+            // Registered in STATUS.md under R16/R26.
+            NATIVE_FALLBACK("pass shader AOT miss; runtime shaderc compile", "pass-shader-runtime-compile");
+            std::fprintf(stderr,
+                         "TRIAEVUM_PASS_SHADER_RUNTIME_COMPILE name=%s fallbacks=%llu\n",
+                         name ? name : "unnamed",
+                         static_cast<unsigned long long>(mAotFallbacks));
+        }
         shaderc_shader_kind kind;
         switch (stage) {
             case SpirvStage::Vertex: kind = shaderc_vertex_shader; break;
@@ -195,6 +250,9 @@ SpirvCacheStats CachedPassShaderCompiler::Stats() const {
         total.CompileNanoseconds += stats.CompileNanoseconds;
         total.ReadNanoseconds += stats.ReadNanoseconds; total.WriteNanoseconds += stats.WriteNanoseconds;
     }
+    total.AotHits = mAotHits;
+    total.AotMisses = mAotMisses;
+    total.AotFallbacks = mAotFallbacks;
     return total;
 }
 }

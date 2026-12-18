@@ -103,6 +103,7 @@ struct VulkanShaderProgram {
     bool HasAlpha = false;
     bool HasFog = false;
     bool HasGrayscale = false;
+    bool PrimDepth = false;
     int16_t NativeShaderId = 0;
     uint32_t VertexStride = 0;
     std::array<uint32_t, 3> TextureCoordinateOffsets = { kAbsentAttribute, kAbsentAttribute, kAbsentAttribute };
@@ -498,6 +499,7 @@ class GfxRenderingAPIVulkan final : public GfxRenderingAPI, public Oot3d::TitleR
         std::array<float, 16> ModelViewProjection = {
             1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f,
         };
+        float PrimDepth = 0.0f;
     };
 
     void CreateInstance();

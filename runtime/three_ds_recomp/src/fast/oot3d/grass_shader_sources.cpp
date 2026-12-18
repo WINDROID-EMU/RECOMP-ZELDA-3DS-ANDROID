@@ -61,6 +61,8 @@ layout(location=3) out vec4 tuft_sample;
 layout(location=4) flat out float lod_visibility;
 layout(location=6) out vec3 blade_view_direction;
 layout(location=7) flat out float blade_rim_weight;
+layout(location=8) noperspective out float grass_ndc_z;
+layout(location=9) noperspective out float grass_inv_w;
 
 void evaluate_shading(
     uint environment_index, vec3 world_normal,
@@ -357,6 +359,14 @@ void main() {
     // Root distance is identical for all vertices and LOD representations.
     float root_distance = length(eye - in_base_height.xyz);
     blade_rim_weight = rim_distance.z * (1.0 - smoothstep(rim_distance.x, rim_distance.y, root_distance));
+    grass_ndc_z = gl_Position.z / gl_Position.w;
+    grass_inv_w = 1.0 / gl_Position.w;
+    if (grass.depth_state.w > 0.5 && grass.depth_state.z <= 0.5) {
+        // Affine PICA depth range maps to fixed-function depth (R17).
+        float depth_sign = grass.flags.x != 0u ? -1.0 : 1.0;
+        gl_Position.z = ((grass_ndc_z * depth_sign) * grass.depth_state.x +
+                         grass.depth_state.y) * gl_Position.w;
+    }
 }
 )glsl";
 }
@@ -372,6 +382,8 @@ layout(location=3) in vec4 tuft_sample;
 layout(location=4) flat in float lod_visibility;
 layout(location=6) in vec3 blade_view_direction;
 layout(location=7) flat in float blade_rim_weight;
+layout(location=8) noperspective in float grass_ndc_z;
+layout(location=9) noperspective in float grass_inv_w;
 struct GrassEnvironmentRecord {
     vec4 color_and_mode;
     vec2 lut[128];
@@ -443,12 +455,12 @@ void main() {
     float resolved_depth = gl_FragCoord.z;
     if (grass.depth_state.w > 0.5) {
         float pica_z_over_w =
-            grass.flags.x != 0u ? -gl_FragCoord.z : gl_FragCoord.z;
+            grass.flags.x != 0u ? -grass_ndc_z : grass_ndc_z;
         resolved_depth =
             pica_z_over_w * grass.depth_state.x +
             grass.depth_state.y;
         if (grass.depth_state.z > 0.5)
-            resolved_depth /= max(gl_FragCoord.w, 1.0e-7);
+            resolved_depth /= max(grass_inv_w, 1.0e-7);
     }
     vec4 fog_color_and_mode =
         environment_state.records[
@@ -473,11 +485,15 @@ void main() {
             resolved_color.rgb, fog_factor);
     }
     out_color = resolved_color;
-    gl_FragDepth = clamp(resolved_depth, 0.0, 1.0);
+    float clamped_depth = clamp(resolved_depth, 0.0, 1.0);
+#if GRASS_W_BUFFER_DEPTH
+    // Isolated PICA W-buffer depth path: non-affine, requires gl_FragDepth (R17).
+    gl_FragDepth = clamped_depth;
+#endif
 #if GRASS_AUXILIARY_OUTPUTS
     // Only rasterized, depth-visible blades/tufts occlude native contours.
     // The separate native geometry guide remains untouched.
-    out_rigid_motion.a = 1.0 - gl_FragDepth;
+    out_rigid_motion.a = 1.0 - clamped_depth;
 #endif
 }
 )glsl";

@@ -632,7 +632,8 @@ bool GenerateOot3dPicaFragmentShader(
         Oot3d::Renderer::kPicaFragmentOutputContractSchemaVersion,
         1U,
         0U,
-        state.OutputMerger.FragmentOperationMode == 3U
+        (state.OutputMerger.FragmentOperationMode == 3U ||
+         state.Viewport.ZBuffering)
             ? Oot3d::Renderer::PicaFragmentDepthOutput::FixedFunction
             : Oot3d::Renderer::PicaFragmentDepthOutput::ExplicitNative,
         false,
@@ -890,8 +891,10 @@ bool GenerateOot3dPicaFragmentShader(
     hooks.Offsets[static_cast<size_t>(
         Oot3d::Renderer::PicaShaderHook::BeforeDepth)] =
         StreamOffset(source);
-    source << "    float pica_z_over_w = -gl_FragCoord.z;\n"
-              "    float pica_depth = pica_z_over_w * fragment_uniforms.depth_scale + fragment_uniforms.depth_offset;\n"
+    // Z-buffering depth scale/offset is applied in the vertex stage (R17),
+    // so the window depth already equals pica_depth. W-buffering keeps the
+    // non-affine fragment depth division.
+    source << "    float pica_depth = gl_FragCoord.z;\n"
               "    if (fragment_uniforms.w_buffering != 0) pica_depth /= gl_FragCoord.w;\n";
     if (fogMode == 5U) {
         hooks.Semantics |= Oot3d::Renderer::PicaShaderSemantic::NativeFogFactor;
@@ -925,8 +928,12 @@ bool GenerateOot3dPicaFragmentShader(
             "    } while (true);\n"
             "    pica_color = vec4(0.0);\n";
     } else {
+        // Z-buffering depth is resolved in the vertex stage (R17); only
+        // PICA W-buffering needs the non-affine fragment depth write.
+        if (!state.Viewport.ZBuffering) {
+            source << "    gl_FragDepth = pica_depth;\n";
+        }
         source <<
-            "    gl_FragDepth = pica_depth;\n"
             "    pica_color = vec4(byteround3(combiner_output.rgb), byteround1(combiner_output.a));\n";
     }
     hooks.Offsets[static_cast<size_t>(

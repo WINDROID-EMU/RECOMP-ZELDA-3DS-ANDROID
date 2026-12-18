@@ -15,6 +15,7 @@ struct SpirvCacheStats {
     uint64_t Compilations = 0, CompilationFailures = 0;
     uint64_t Writes = 0, WriteFailures = 0;
     uint64_t CompileNanoseconds = 0, ReadNanoseconds = 0, WriteNanoseconds = 0;
+    uint64_t AotHits = 0, AotMisses = 0, AotFallbacks = 0;
 };
 
 // Render-thread owned. Separate instances/processes may share its directory.

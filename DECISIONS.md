@@ -233,3 +233,53 @@ Registro formal de decisões de engenharia, premissas técnicas e rastreamento d
 ## 3. Diretrizes de Governança
 - Qualquer desvio ou adição de dependência deve ser submetido à aprovação com hash, licença e justificativa técnica (**R6**).
 - Mudanças de tolerância de teste exigem justificativa fundamentada neste documento (**R10**).
+
+---
+
+## 4. ADRs do Esforço Offline-AOT Nativo (Fases 1–7) — 2026-12-18
+
+### ADR-0018: Pack AOT de Shaders PICA v2 com Defines, Compute e Consulta Antes do Shaderc (Fase 1)
+- **Data:** 2026-12-18
+- **Status:** Aprovada (em implementação)
+- **Contexto:** O pack AOT v1 (`O3PSAOT`) indexava apenas `(stage, origem)` e não cobria variantes com macros (ex.: `GRASS_AUXILIARY_OUTPUTS=0/1`), shaders compute (passes de pós-processamento PICA) nem o lookup antes do compilador/cache persistente de passes. Sem isso, variantes de shader ainda compilavam em runtime (shaderc/JIT), contrariando R16/R23/R25.
+- **Decisão:**
+  1. Elevar o formato para `kPicaAotShaderPackVersion = 2U`, com chave `(stage, source identity, defines ordenados)` e novo estágio `Compute = 4U`. Entradas incluem blob de defines (contagem + pares nome/valor) com checksum FNV-1a e validação de limites (`kPicaAotMaxShaderDefines = 64`, `kPicaAotMaxShaderDefinesBytes = 64 KiB`).
+  2. `Load` valida magic/versão/schema/alinhamento/limites/checksums/hashes/duplicatas e rejeita packs v1 ou corrompidos com erro explícito, sem crash (R15).
+  3. `PicaEffectiveShaderInventory` passa a registrar `"defines"` e variantes por defines; o compilador AOT parseia esse campo, aplica macros via shaderc, compila compute e anexa os 22 built-ins de `BuildBuiltinPassShaders()` (incluindo grass 0/1 e scanout NRI) além dos scanouts base.
+  4. `CachedPassShaderCompiler::Resolve` consulta o pack AOT antes de `SpirvCache`/shaderc somente quando `native_render=on` e o pack está carregado; miss registra `TRIAEVUM_PASS_SHADER_AOT_MISS` (taxa limitada) e o fallback runtime declara `NATIVE_FALLBACK(..., "pass-shader-runtime-compile")` listado em `STATUS.md`. Com `native_render=off`, o caminho anterior é integralmente usado (R22).
+  5. Opções de compilação: shaders de passe (built-ins/renderer) usam Vulkan 1.2/performance + defines (alinhado a `CachedPassShaderCompiler`); shaders capturados do jogo usam Vulkan 1.1/performance (alinhado a `CompileShadercSpirv`). O manifesto registra `compile_profile` por módulo.
+- **Evidência:** `oot3d_native_pica_aot_shader_pack_tests: ok`; `shaderc_tests` cold/warm parity ok; compilação AOT real de 221 módulos (2191 ms, 4 threads) e segunda execução 221/221 do cache; `spirv-val` 0 falhas em 221/221; teste host de lookup AOT: hit por defines, miss/fallback e bypass com flag off.
+
+### ADR-0019: Riscos e Pendências Conhecidas do Subpasso 1A (Fase 1)
+- **Data:** 2026-12-18
+- **Status:** Informativa / pendências registradas (R11/R20)
+- **Contexto:** O subpasso entrega o substrato AOT offline e o lookup, mas ainda existem pontos que impedem afirmar 100% de natividade sem medição real (R7/R31).
+- **Decisão/Registro:**
+  1. `gl_FragDepth` permanece em `gfx_vulkan.cpp` (variante `opt_prim_depth`), `grass_shader_sources.cpp` e `pica_shader_instrumentation.cpp`; o próximo subpasso deve isolar/remover do caminho principal atrás de flag/fallback sem enfraquecer testes (R17/R22).
+  2. `BuildPicaSurfaceLightingVertexShader` é gerado dinamicamente por shader de vértice do jogo; **resolvido no 1C para o corpus atual** (variantes pré-compiladas offline por `DerivePicaSurfaceLightingVertexHookLayout` e `BuildPicaSurfaceLightingVertexShader`). Fontes que já declaram `push_constant` são recusadas pelo passe, sem cair em fallback. Shaders de vértice novos fora do inventário ainda podem cair em `pass-shader-runtime-compile`; custo/percentual em dispositivo continua **não medido**.
+  3. **Resolver em 1B:** o compilador alternativo `_glslang.cpp` foi atualizado para o pack v2 (chave por defines, estágio Compute, merge por defines, built-ins e scanouts, `compile_profile` e `--target-env vulkan1.2` para passes / `vulkan1.1` para capturados), com compilação host verificada (g++ 13.3, exit 0). A execução ainda não foi testada porque `glslangValidator` não está instalado no ambiente (R6/R9); o alvo CMake usa o compilador shaderc atualizado e validado.
+  4. A validação em hardware Mali/Adreno/PowerVR e os índices de natividade/ms por frame ficam como **não verificados** até build Android e medição no dispositivo.
+- **Evidência:** saídas de teste host registradas em `STATUS.md` seção 12.
+
+### ADR-0020: Corpus AOT com Variantes Dinâmicas de Surface Lighting e Diagnóstico de Scanout (Fase 1, Subpasso 1C)
+- **Data:** 2026-12-18
+- **Status:** Aprovada
+- **Contexto:** O subpasso 1A registrou `pass-shader-runtime-compile` para duas famílias de variantes fora do corpus offline: o shader de vértice gerado por `BuildPicaSurfaceLightingVertexShader` (depende dos hooks do shader de vértice capturado) e os modos de diagnóstico do shader de fragmento de scanout (`BuildPicaScanoutFragmentShader` com `TRIAEVUM_GUIDE_DIAGNOSTIC_VIEW` 1..7, com ou sem sampler separado). Sem pré-compilá-las, essas variantes sempre causariam miss AOT na primeira execução.
+- **Decisão:**
+  1. Derivar offline o layout de hooks do vértice a partir da própria fonte canônica (`DerivePicaSurfaceLightingVertexHookLayout` em `pica_surface_lighting_shader.h`): `GlobalDeclarations = RegisterStateBegin = 0`, `RegisterStateEnd` no início de `void main`, `MainBodyBegin` após `{` e `MainBodyEnd` no último `}`. O layout só é aceito se `ValidFor(source)` passar.
+  2. `BuildPicaSurfaceLightingVertexShader` retorna vazio quando a fonte já contém `push_constant`, pois o passe injeta o bloco `SurfaceAtlas` e o Vulkan/GLSL não admite dois blocos push constant no mesmo estágio; o passe então não cria pipeline para essa fonte, sem compilação de fallback.
+  3. Os dois compiladores AOT (`oot3d_native_pica_aot_compiler.cpp` e `oot3d_native_pica_aot_compiler_glslang.cpp`) anexam ao pack: o fragmento fixo de surface lighting; as variantes de vértice de surface lighting de cada fonte de vértice capturada no inventário; e as variantes de scanout para modos de diagnóstico 0..7 nos modos de sampler combinado e separado. Todas são compiladas como shaders de passe (Vulkan 1.2/performance, chave sem defines).
+  4. O teste `oot3d_native_pica_aot_shader_pack_tests` valida a derivação de hooks e o round-trip da variante de surface lighting no pack v2; a verificação de corpus confirma 0 misses de inventário e 0 misses de variantes dinâmicas, com `spirv-val` sem falhas.
+- **Evidência:** `oot3d_native_pica_aot_shader_pack_tests: ok`; corpus pipeline 237 módulos com `verify_aot inventory hits=237 misses=0 dynamic hits=41 misses=0 surface_lighting_variants=1` e `spirv-val validated=237 failures=0`; corpus effective 118 módulos com `inventory hits=118 misses=0 dynamic hits=41 misses=0` e `spirv-val validated=118 failures=0` (host Linux, g++ 13.3, shaderc 2023.8.1).
+
+### ADR-0021: Isolamento de `gl_FragDepth` no Caminho Principal (Fase 1, Subpasso 1D)
+- **Data:** 2026-12-18
+- **Status:** Aprovada
+- **Contexto:** A regra R17 proíbe `gl_FragDepth` no caminho principal sem justificativa. A auditoria do subpasso 1A encontrou três emissões restantes: `gfx_vulkan.cpp` (`opt_prim_depth`), `grass_shader_sources.cpp` e o gerador de fragmento PICA do frontend nativo. Em PICA, a transformação de profundidade de Z-buffering é afim (`depth_scale`/`depth_offset`), mas o modo W-buffering divide a profundidade por `gl_FragCoord.w` e não pode ser representado por profundidade de função fixa em estágio de vértice.
+- **Decisão:**
+  1. **PICA Z-buffering:** aplicar `depth_scale`/`depth_offset` no vértice (`gl_Position.z = pica_position.z * scale + offset * w`), reutilizando os bytes 8..16 já reservados no UBO de vértice (`depth_scale_offset`, sem alterar o tamanho de 1616 bytes); o packer do bridge passa `DepthRange`/`NearPlane`. O fragmento usa `pica_depth = gl_FragCoord.z` para fog/shadow e não escreve `gl_FragDepth`; o contrato de saída do fragmento passa a `FixedFunction` quando `ZBuffering` está ativo.
+  2. **PICA W-buffering:** manter `gl_FragDepth = pica_depth` apenas quando `!state.Viewport.ZBuffering` (profundidade não afim); marcado como `ExplicitNative` no contrato. Esta é uma exceção justificada a R17, isolada por estado de viewport.
+  3. **Grama:** calcular profundidade afim no vértice via `gl_Position.z` e passar `grass_ndc_z`/`grass_inv_w` como varyings `noperspective` para fog/guias; variantes W-buffer compilam com `GRASS_W_BUFFER_DEPTH=1` em pipelines separadas (`Pipelines[4]`), escolhidas por batch (`DepthState[2]`). O caminho padrão não contém `gl_FragDepth`.
+  4. **Primitive depth RDP/legado:** mover para o push constant de vértice (`TransformPushConstants.PrimDepth`, `gl_Position.z = primDepth * w`) e remover o `gl_FragDepth` do fragmento.
+  5. **Perfis/corpus:** os dois inventários de perfil foram transformados de forma determinística e re-hasheados (`source_id`, `secondary_hash`, `source_size`); os consumidores temporais (`pica_rigid_motion.cpp`) e o dialeto OpenGL (`pica_gl_shader_dialect.cpp`) acompanham o novo layout.
+- **Evidência:** `oot3d_native_pica_aot_shader_pack_tests: ok`; corpus pipeline 239 módulos com `verify_aot inventory hits=239 misses=0 dynamic hits=43 misses=0` e `spirv-val validated=239 failures=0`; corpus effective 120 módulos com `inventory hits=120 misses=0 dynamic hits=43 misses=0` e `spirv-val validated=120 failures=0`; compilação sintática host ok nos arquivos alterados. Medição de early-Z/LRZ e validação em hardware **não realizadas** (R31).

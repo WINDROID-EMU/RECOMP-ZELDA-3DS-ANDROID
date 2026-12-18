@@ -771,6 +771,7 @@ void GfxRenderingAPIVulkan::DrawTrianglesFromBuffer(VkBuffer vertexBuffer, VkDev
     vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, mPipelineLayout, 0, 1, &descriptorSet, 1,
                             &dynamicUniformOffset);
     TransformPushConstants drawTransform = mTransformPushConstants;
+    drawTransform.PrimDepth = mDrawUniforms.PrimDepth;
     if (mTemporalJitterEnabled && mCurrentDepthTest != 0 && !mOot3dShadow2dPassActive &&
         Oot3d::HasPerspectiveClipW(drawTransform.ModelViewProjection)) {
         drawTransform.ModelViewProjection =
@@ -2993,6 +2994,7 @@ VulkanShaderProgram GfxRenderingAPIVulkan::BuildShaderProgram(uint64_t shaderId0
     shader.HasAlpha = features.opt_alpha;
     shader.HasFog = features.opt_fog;
     shader.HasGrayscale = features.opt_grayscale;
+    shader.PrimDepth = features.opt_prim_depth;
     shader.NativeShaderId = features.shader_id;
 
     uint32_t floatOffset = 4;
@@ -3041,6 +3043,7 @@ std::string GfxRenderingAPIVulkan::BuildVertexShaderSource(const VulkanShaderPro
               "layout(location = 0) in vec4 aPosition;\n"
               "layout(push_constant) uniform TransformState {\n"
               "    mat4 modelViewProjection;\n"
+              "    float primDepth;\n"
               "} transformState;\n";
     if (shader.UsedTextures[0]) {
         source << "layout(location = 1) in vec2 aTexCoord0;\n"
@@ -3074,6 +3077,9 @@ std::string GfxRenderingAPIVulkan::BuildVertexShaderSource(const VulkanShaderPro
     }
     source << "void main() {\n"
               "    gl_Position = transformState.modelViewProjection * aPosition;\n";
+    if (shader.PrimDepth) {
+        source << "    gl_Position.z = transformState.primDepth * gl_Position.w;\n";
+    }
     if (shader.UsedTextures[0]) {
         source << "    vTexCoord0 = aTexCoord0;\n";
     }
@@ -3370,9 +3376,7 @@ void main() {
     if (mSrgbMode) {
         source << "    outColor = fromLinear(outColor);\n";
     }
-    if (features.opt_prim_depth) {
-        source << "    gl_FragDepth = draw.primDepth;\n";
-    }
+    // Primitive depth is resolved in the vertex shader (R17).
     source << "}\n";
     return source.str();
 }
@@ -3392,6 +3396,7 @@ std::vector<uint32_t> GfxRenderingAPIVulkan::CompileShaderSpirv(const std::strin
 void GfxRenderingAPIVulkan::ConfigureNativePicaAotShaders() {
     mCompiledShaderCache.Configure(VulkanShaderCacheDirectory(), Renderer::ShadercCompilerContract());
     mNriInterop.Shaders().Configure(VulkanShaderCacheDirectory());
+    mNriInterop.Shaders().SetAotShaderPack(&mPicaAotShaderPack);
     mCompiledShaderCacheSummaryLogged = false;
     if (!mCompiledShaderCache.Enabled())
         SPDLOG_WARN("SPIR-V disk reuse disabled: cache directory or compiler identity unavailable");
@@ -3472,9 +3477,13 @@ void GfxRenderingAPIVulkan::FinishNativePicaAotShaders() {
     const auto passes = mNriInterop.Shaders().Stats();
     if ((cache.Requests || passes.Requests || mPicaAotShaderPack.Loaded()) && !mCompiledShaderCacheSummaryLogged) {
         std::fprintf(stderr,
-                     "TRIAEVUM_PASS_SHADER_CACHE requests=%llu hits=%llu compiled=%llu compile_failed=%llu "
+                     "TRIAEVUM_PASS_SHADER_CACHE requests=%llu hits=%llu aot_hits=%llu aot_misses=%llu "
+                     "fallbacks=%llu compiled=%llu compile_failed=%llu "
                      "writes=%llu write_failed=%llu compile_ms=%.3f enabled=%d\n",
                      static_cast<unsigned long long>(passes.Requests), static_cast<unsigned long long>(passes.Hits),
+                     static_cast<unsigned long long>(passes.AotHits),
+                     static_cast<unsigned long long>(passes.AotMisses),
+                     static_cast<unsigned long long>(passes.AotFallbacks),
                      static_cast<unsigned long long>(passes.Compilations),
                      static_cast<unsigned long long>(passes.CompilationFailures),
                      static_cast<unsigned long long>(passes.Writes),

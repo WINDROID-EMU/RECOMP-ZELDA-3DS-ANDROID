@@ -1139,6 +1139,7 @@ bool GenerateOot3dPicaVertexShader(
               "layout(set=0,binding=0,std140) uniform PicaVertexUniforms {\n"
               "    uint b;\n"
               "    int flip_viewport;\n"
+              "    vec2 depth_scale_offset;\n"
               "    uvec4 i[4];\n"
               "    vec4 f[96];\n"
               "} uniforms;\n";
@@ -1178,7 +1179,9 @@ bool GenerateOot3dPicaVertexShader(
               "    if (uniforms.flip_viewport != 0) pica_position.y = "
               "-pica_position.y;\n"
               "    gl_Position = vec4(pica_position.x, pica_position.y, "
-              "-pica_position.z, pica_position.w);\n"
+              "pica_position.z * uniforms.depth_scale_offset.x + "
+              "uniforms.depth_scale_offset.y * pica_position.w, "
+              "pica_position.w);\n"
            << "    pica_normquat = vec4(" << component(4, "1.0") << ", "
            << component(5, "1.0") << ", " << component(6, "1.0") << ", "
            << component(7, "1.0") << ");\n"

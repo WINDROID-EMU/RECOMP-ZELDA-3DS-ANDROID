@@ -16,7 +16,8 @@ TEST(PicaGlShaderDialect, RewritesCanonicalDescriptorAndDepthConventions) {
         "void main() {\n"
         "vec4 pica_position = pica_input;\n"
         "gl_Position = vec4(pica_position.x, pica_position.y, "
-        "-pica_position.z, pica_position.w);\n"
+        "pica_position.z * uniforms.depth_scale_offset.x + "
+        "uniforms.depth_scale_offset.y * pica_position.w, pica_position.w);\n"
         "}\n";
     std::string translated;
     std::string error;
@@ -28,7 +29,9 @@ TEST(PicaGlShaderDialect, RewritesCanonicalDescriptorAndDepthConventions) {
     EXPECT_NE(translated.find("layout(binding=0, std140)"),
               std::string::npos);
     EXPECT_NE(translated.find(
-                  "-2.0 * pica_position.z - pica_position.w"),
+                  "2.0 * (pica_position.z * uniforms.depth_scale_offset.x + "
+                  "uniforms.depth_scale_offset.y * pica_position.w) - "
+                  "pica_position.w"),
               std::string::npos);
 }
 
