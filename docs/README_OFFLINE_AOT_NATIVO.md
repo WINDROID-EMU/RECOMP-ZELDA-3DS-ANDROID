@@ -19,7 +19,7 @@ Fonte detalhada: [`STATUS.md`](../STATUS.md) (seção 12) e [`DECISIONS.md`](../
 | --- | --- |
 | Fase 1 (Offline-AOT) | Concluída nos subpassos 1A, 1B, 1C e 1D |
 | Fases 2–7 (Offline-AOT) | Não iniciadas |
-| Validação em dispositivo (0 misses, imagem, ms/frame) | Não realizada |
+| Validação em dispositivo (0 misses, imagem, ms/frame) | Parcial: 0 misses (44 hits, 144 entries), 20,29 ms/frame (49,28 fps, throughput), imagem não colapsada; early-Z por design (sem `gl_FragDepth` no Z-buffering) |
 | APK ARM64 | Compilado, instalado via ADB no aparelho `0073515315` |
 | Execução do app no aparelho | Verificada em sessão limitada (log do app) |
 | Captura de shaders no aparelho | 144 módulos no pack; 0 misses na cena capturada |

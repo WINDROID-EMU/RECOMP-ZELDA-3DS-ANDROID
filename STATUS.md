@@ -298,4 +298,9 @@ Fase atual: **Fase 10 — Otimização Adreno** (Concluída) -> **Todas as Fases
   - Mesclagem com `oot3d_native_pica_aot_compiler --inventory <perfil> --inventory <captura> --merged-inventory <perfil>` e regeração do pack: `PICA AOT shader pack: 144 modules (120 cached, 24 compiled in 243ms across 4 threads), schema 3` (3.028.740 bytes).
   - APK regenerado (`assembleDebug`, 18 s) e instalado com `adb install -r`. No aparelho, o `.o3ps` antigo de 120 módulos foi movido para `capture/` para o app copiar o recurso novo do APK.
   - Validação no aparelho: `Native PICA AOT shader resolution: 94 hits, 0 misses, 144 entries` (log de 16:12:41); nenhum `TRIAEVUM_PASS_SHADER_AOT_MISS` no `native-stderr.log`.
-- **Pendências (R11/R26/R31):** a captura cobre a sessão de 300 s (título/intro e cenas visitadas). Cenas e ajustes não visitados ainda podem gerar miss; medir ms/frame e validar imagem/early-Z continua pendente.
+- **Pendências (R11/R26/R31):** a captura cobre a sessão de 300 s (título/intro e cenas visitadas). Cenas e ajustes não visitados ainda podem gerar miss; early-Z/LRZ não tem contador de hardware disponível — preservado por design (sem `gl_FragDepth` no caminho de Z-buffering, ADR-0003/ADR-0021).
+- **Medição em dispositivo (R31, 2026-12-18):**
+  - Pack ativo: `Native PICA AOT shader resolution: 44 hits, 0 misses, 144 entries` (log 16:22:34); nenhum `TRIAEVUM_PASS_SHADER_AOT_MISS`.
+  - Throughput benchmark (sem vsync, presentation free, 1280x720, Adreno): 120 run frames, 30 warmup, 90 medidos em 1,826 s → **49,28 fps / 20,29 ms por frame**.
+  - Imagem: `benchmark_frame.bmp` 1680x720, 850 cores únicas, extrema 0–181 (não colapsada).
+  - Early-Z: ausência de `gl_FragDepth` no Z-buffering validada em host (ADR-0003); W-buffering mantém exceção (ADR-0021). Contador de LRZ em hardware não disponível; não medido diretamente.
