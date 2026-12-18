@@ -181,3 +181,46 @@ Fase atual: **Fase 10 — Otimização Adreno** (Concluída) -> **Todas as Fases
 
 
 
+
+---
+
+## 12. Esforço Offline-AOT Nativo (Fases 1–7) — em andamento (2026-12-18)
+
+- **Branch:** `feature/native-render-offline-aot` (R1)
+- **Flag:** `native_render=on/off` via `OOT3D_NATIVE_RENDER`/`NATIVE_RENDER` (`ThreeDsRecomp::Renderer::NativeRenderControl`); `off` restaura o caminho anterior (R22).
+- **Escopo:** pré-compilar offline todo o processamento gráfico (shaders, passes, texturas, geometria e pipelines), com foco em GPUs móveis Mali/Adreno/PowerVR fracas.
+
+### Fase 1 — Subpasso 1A: pack AOT v2 (defines/compute) e lookup antes do shaderc
+
+- **Regras relevantes:** R1, R2, R7, R12, R15, R16, R20, R22, R26, R32.
+- **Arquivos alterados:**
+  - `runtime/three_ds_recomp/include/fast/oot3d/pica_aot_shader_pack.h`
+  - `runtime/three_ds_recomp/src/fast/oot3d/pica_aot_shader_pack.cpp`
+  - `runtime/three_ds_recomp/include/fast/renderer/shaderc_compiler.h`
+  - `runtime/three_ds_recomp/src/fast/renderer/shaderc_compiler.cpp`
+  - `runtime/three_ds_recomp/include/fast/renderer/spirv_cache.h`
+  - `runtime/three_ds_recomp/src/fast/backends/gfx_vulkan.cpp`
+  - `tools/oot3d/native_pica_frontend/oot3d_native_pica_aot_compiler.cpp`
+  - `tools/oot3d/native_pica_frontend/oot3d_native_pica_aot_shader_pack_tests.cpp`
+  - `STATUS.md`, `DECISIONS.md` (ADR-0018)
+- **Implementado:**
+  - `PicaAotShaderPack` v2 (`kPicaAotShaderPackVersion = 2U`): chave `(stage, source identity, defines ordenados)`, estágio `Compute`, limites `kPicaAotMaxShaderDefines = 64` e `kPicaAotMaxShaderDefinesBytes = 64 KiB`, validação estrita de deslocamentos/checksums/hashes/duplicatas; versões antigas e entradas inválidas são rejeitadas sem crash (R15).
+  - `PicaEffectiveShaderInventory::Observe/Finish` registram `"defines": [{"name","value"}]` e separam variantes por defines.
+  - `CachedPassShaderCompiler::Resolve` consulta o pack AOT quando `NativeRenderControl::IsNativeRenderEnabled()` e `pack->Loaded()`, antes de `SpirvCache`/shaderc; registra `AotHits/AotMisses/AotFallbacks`; miss loga `TRIAEVUM_PASS_SHADER_AOT_MISS` com taxa limitada e o fallback runtime é marcado com `NATIVE_FALLBACK("pass shader AOT miss; runtime shaderc compile", "pass-shader-runtime-compile")`.
+  - `GfxRenderingAPIVulkan::ConfigureNativePicaAotShaders` injeta `&mPicaAotShaderPack` no compilador de passes; `FinishNativePicaAotShaders` e o resumo logam contadores AOT.
+  - Compilador AOT (`oot3d_native_pica_aot_compiler`): parseia `"defines"` do inventário, aplica macros no shaderc, suporta compute, compila shaders de passe em Vulkan 1.2/performance (alinhado a `CachedPassShaderCompiler`) e shaders capturados do jogo em Vulkan 1.1/performance (alinhado a `CompileShadercSpirv`), e anexa os 22 built-ins de `BuildBuiltinPassShaders()` mais os dois scanouts (23 fontes adicionais após deduplicação) ao pack.
+- **Testes executados + evidência (host Linux, g++ 13.3, shaderc 2023.8.1):**
+  - `oot3d_native_pica_aot_shader_pack_tests`: `oot3d_native_pica_aot_shader_pack_tests: ok` (round-trip com defines grass 0/1, compute, ordem/variantes, duplicatas/defines inválidos, corrupção, pack v1 rejeitado, inventário com defines).
+  - `tools/renderer/shader_cache/shaderc_tests`: `Real shaderc cold/warm parity: 72 words; shaderc/vulkan1.1/performance/main/v1/7219ec3c3b9d9b2b:e057fe16c177c64b:80bd38` (sem regressão no cache real shaderc).
+  - Teste host de lookup AOT (`/tmp/opencode/aot/aot_lookup_test.cpp`, fora do repositório): `aot_lookup_tests: ok hits=1 misses=1 fallbacks=2 compilations=2`; confirma hit por defines, miss com defines errado, fallback shaderc e bypass com `native_render=off` (R22).
+  - Compilação real do corpus `oot3d_pica_boot_title_kokiri_pipeline.json` + built-ins: `221 modules (0 cached, 221 compiled in 2191ms across 4 threads), schema 3`; segunda execução: `221 cached, 0 compiled`.
+  - `spirv-val` (vulkan1.2 com fallback de env), 221/221 módulos do pack v2: `spirv-val failures: 0 of 221`.
+- **⚠ resolvidos / ainda abertos:**
+  - Validado contra inventário/configuração real do projeto (não ROM); não há novo item ⚠ de conhecimento externo.
+  - Divergência de opções shaderc documentada em ADR-0018 (Vulkan 1.2 no compilador de passes e 1.1 no fallback de shaders do jogo; pack emite 1.2 para passes e 1.1 para capturados).
+- **Stubs e pendências (R11/R26):**
+  - `pass-shader-runtime-compile` (`NATIVE_FALLBACK` em `shaderc_compiler.cpp`): ativo somente para variantes fora do corpus AOT (ex.: `BuildPicaSurfaceLightingVertexShader` dinâmico por shader de vértice do jogo e diagnostic modes de scanout). **Custo medido:** não medido em hardware/dispositivo ainda (apenas host: miss + compilação shaderc). **Plano de remoção:** pré-compilar variantes de surface lighting/scanout no corpus offline e confirmar 0 misses em captura; não declarar ganho de FPS sem medição no dispositivo (R31).
+  - Compilador alternativo `_glslang.cpp` ainda não atualizado para v2/defines (não usado pelo CMake; `glslangValidator` ausente no PATH) — pendência para subpasso seguinte.
+- **Índice de natividade (R32):** não verificado em hardware neste subpasso (sem build Android/medição). Em host: 221 módulos SPIR-V pré-compilados; fallback de runtime `pass-shader-runtime-compile` existe apenas em miss AOT; dessincronização com `native_render=off` preservada. % de draws nativos, ms/frame CPU/GPU e recursos de hardware: **não medidos**.
+- **Riscos:** shaders dinâmicos (surface lighting/diagnósticos) podem cair em miss AOT; corpus de captura precisa ser regenerado/validado em dispositivo; `gl_FragDepth` ainda presente no caminho principal (ADR-0003/R17) e será isolado no próximo subpasso.
+- **Próximo passo:** atualizar consumidores/diagnósticos, isolar `gl_FragDepth` atrás de flag/fallback e ampliar corpus offline com variantes dinâmicas; depois seguir Fases 2–7.

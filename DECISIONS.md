@@ -233,3 +233,30 @@ Registro formal de decisões de engenharia, premissas técnicas e rastreamento d
 ## 3. Diretrizes de Governança
 - Qualquer desvio ou adição de dependência deve ser submetido à aprovação com hash, licença e justificativa técnica (**R6**).
 - Mudanças de tolerância de teste exigem justificativa fundamentada neste documento (**R10**).
+
+---
+
+## 4. ADRs do Esforço Offline-AOT Nativo (Fases 1–7) — 2026-12-18
+
+### ADR-0018: Pack AOT de Shaders PICA v2 com Defines, Compute e Consulta Antes do Shaderc (Fase 1)
+- **Data:** 2026-12-18
+- **Status:** Aprovada (em implementação)
+- **Contexto:** O pack AOT v1 (`O3PSAOT`) indexava apenas `(stage, origem)` e não cobria variantes com macros (ex.: `GRASS_AUXILIARY_OUTPUTS=0/1`), shaders compute (passes de pós-processamento PICA) nem o lookup antes do compilador/cache persistente de passes. Sem isso, variantes de shader ainda compilavam em runtime (shaderc/JIT), contrariando R16/R23/R25.
+- **Decisão:**
+  1. Elevar o formato para `kPicaAotShaderPackVersion = 2U`, com chave `(stage, source identity, defines ordenados)` e novo estágio `Compute = 4U`. Entradas incluem blob de defines (contagem + pares nome/valor) com checksum FNV-1a e validação de limites (`kPicaAotMaxShaderDefines = 64`, `kPicaAotMaxShaderDefinesBytes = 64 KiB`).
+  2. `Load` valida magic/versão/schema/alinhamento/limites/checksums/hashes/duplicatas e rejeita packs v1 ou corrompidos com erro explícito, sem crash (R15).
+  3. `PicaEffectiveShaderInventory` passa a registrar `"defines"` e variantes por defines; o compilador AOT parseia esse campo, aplica macros via shaderc, compila compute e anexa os 22 built-ins de `BuildBuiltinPassShaders()` (incluindo grass 0/1 e scanout NRI) além dos scanouts base.
+  4. `CachedPassShaderCompiler::Resolve` consulta o pack AOT antes de `SpirvCache`/shaderc somente quando `native_render=on` e o pack está carregado; miss registra `TRIAEVUM_PASS_SHADER_AOT_MISS` (taxa limitada) e o fallback runtime declara `NATIVE_FALLBACK(..., "pass-shader-runtime-compile")` listado em `STATUS.md`. Com `native_render=off`, o caminho anterior é integralmente usado (R22).
+  5. Opções de compilação: shaders de passe (built-ins/renderer) usam Vulkan 1.2/performance + defines (alinhado a `CachedPassShaderCompiler`); shaders capturados do jogo usam Vulkan 1.1/performance (alinhado a `CompileShadercSpirv`). O manifesto registra `compile_profile` por módulo.
+- **Evidência:** `oot3d_native_pica_aot_shader_pack_tests: ok`; `shaderc_tests` cold/warm parity ok; compilação AOT real de 221 módulos (2191 ms, 4 threads) e segunda execução 221/221 do cache; `spirv-val` 0 falhas em 221/221; teste host de lookup AOT: hit por defines, miss/fallback e bypass com flag off.
+
+### ADR-0019: Riscos e Pendências Conhecidas do Subpasso 1A (Fase 1)
+- **Data:** 2026-12-18
+- **Status:** Informativa / pendências registradas (R11/R20)
+- **Contexto:** O subpasso entrega o substrato AOT offline e o lookup, mas ainda existem pontos que impedem afirmar 100% de natividade sem medição real (R7/R31).
+- **Decisão/Registro:**
+  1. `gl_FragDepth` permanece em `gfx_vulkan.cpp` (variante `opt_prim_depth`), `grass_shader_sources.cpp` e `pica_shader_instrumentation.cpp`; o próximo subpasso deve isolar/remover do caminho principal atrás de flag/fallback sem enfraquecer testes (R17/R22).
+  2. `BuildPicaSurfaceLightingVertexShader` é gerado dinamicamente por shader de vértice do jogo; suas variantes não estão no corpus AOT e cairão em `pass-shader-runtime-compile` até serem pré-compiladas offline. Custo/percentual em dispositivo ainda **não medido**.
+  3. O compilador alternativo `_glslang.cpp` permanece v1/parcial porque `glslangValidator` não está instalado no ambiente (R6/R9); o alvo CMake usa o compilador shaderc atualizado e validado.
+  4. A validação em hardware Mali/Adreno/PowerVR e os índices de natividade/ms por frame ficam como **não verificados** até build Android e medição no dispositivo.
+- **Evidência:** saídas de teste host registradas em `STATUS.md` seção 12.

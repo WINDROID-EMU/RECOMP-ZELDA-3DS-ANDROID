@@ -10,17 +10,24 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 namespace Fast::Oot3d {
 
-inline constexpr uint32_t kPicaAotShaderPackVersion = 1U;
+inline constexpr uint32_t kPicaAotShaderPackVersion = 2U;
+inline constexpr uint32_t kPicaAotMaxShaderDefines = 64U;
+inline constexpr size_t kPicaAotMaxShaderDefinesBytes = 64U * 1024U;
 
 enum class PicaAotShaderStage : uint32_t {
     Vertex = 1U,
     Fragment = 2U,
     NriFragment = 3U,
+    Compute = 4U,
 };
+
+using PicaAotShaderDefines = std::vector<std::pair<std::string, std::string>>;
 
 struct PicaAotShaderSourceIdentity {
     uint64_t Id = 0;
@@ -34,6 +41,7 @@ struct PicaAotShaderBinary {
     PicaAotShaderStage Stage = PicaAotShaderStage::Vertex;
     PicaAotShaderSourceIdentity Source;
     std::vector<uint32_t> Spirv;
+    PicaAotShaderDefines Defines;
 };
 
 [[nodiscard]] PicaAotShaderSourceIdentity
@@ -57,10 +65,12 @@ class PicaAotShaderPack final {
     void Clear();
 
     [[nodiscard]] std::span<const uint32_t> Find(
-        PicaAotShaderStage stage, std::string_view source) const noexcept;
+        PicaAotShaderStage stage, std::string_view source,
+        const PicaAotShaderDefines& defines = {}) const noexcept;
     [[nodiscard]] std::span<const uint32_t> Find(
         PicaAotShaderStage stage,
-        const PicaAotShaderSourceIdentity& source) const noexcept;
+        const PicaAotShaderSourceIdentity& source,
+        const PicaAotShaderDefines& defines = {}) const noexcept;
     [[nodiscard]] bool Loaded() const noexcept;
     [[nodiscard]] uint32_t DescriptorSchemaVersion() const noexcept;
     [[nodiscard]] size_t EntryCount() const noexcept;
@@ -70,6 +80,7 @@ class PicaAotShaderPack final {
     struct Key {
         PicaAotShaderStage Stage = PicaAotShaderStage::Vertex;
         PicaAotShaderSourceIdentity Source;
+        PicaAotShaderDefines Defines;
 
         auto operator<=>(const Key&) const = default;
     };
@@ -94,7 +105,8 @@ class PicaEffectiveShaderInventory final {
                  uint32_t descriptorSchemaVersion,
                  uint64_t canonicalPipelineId,
                  uint64_t effectiveShaderKey,
-                 uint64_t settingsRevision);
+                 uint64_t settingsRevision,
+                 const PicaAotShaderDefines& defines = {});
     bool Finish(std::string* error = nullptr);
     void Clear();
 
@@ -106,6 +118,7 @@ class PicaEffectiveShaderInventory final {
     struct Entry {
         PicaAotShaderStage Stage = PicaAotShaderStage::Vertex;
         PicaAotShaderSourceIdentity Identity;
+        PicaAotShaderDefines Defines;
         std::string Source;
         uint64_t ObservationCount = 0;
         std::set<uint64_t> CanonicalPipelineIds;
@@ -113,8 +126,11 @@ class PicaEffectiveShaderInventory final {
         std::set<uint64_t> SettingsRevisions;
     };
 
+    using InventoryKey =
+        std::tuple<PicaAotShaderStage, uint64_t, PicaAotShaderDefines>;
+
     std::filesystem::path mPath;
-    std::map<std::pair<PicaAotShaderStage, uint64_t>, Entry> mEntries;
+    std::map<InventoryKey, Entry> mEntries;
     uint32_t mDescriptorSchemaVersion = 0;
     bool mDescriptorSchemaMismatch = false;
     bool mFinished = false;

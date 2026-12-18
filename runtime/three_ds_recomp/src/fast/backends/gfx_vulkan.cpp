@@ -3392,6 +3392,7 @@ std::vector<uint32_t> GfxRenderingAPIVulkan::CompileShaderSpirv(const std::strin
 void GfxRenderingAPIVulkan::ConfigureNativePicaAotShaders() {
     mCompiledShaderCache.Configure(VulkanShaderCacheDirectory(), Renderer::ShadercCompilerContract());
     mNriInterop.Shaders().Configure(VulkanShaderCacheDirectory());
+    mNriInterop.Shaders().SetAotShaderPack(&mPicaAotShaderPack);
     mCompiledShaderCacheSummaryLogged = false;
     if (!mCompiledShaderCache.Enabled())
         SPDLOG_WARN("SPIR-V disk reuse disabled: cache directory or compiler identity unavailable");
@@ -3472,9 +3473,13 @@ void GfxRenderingAPIVulkan::FinishNativePicaAotShaders() {
     const auto passes = mNriInterop.Shaders().Stats();
     if ((cache.Requests || passes.Requests || mPicaAotShaderPack.Loaded()) && !mCompiledShaderCacheSummaryLogged) {
         std::fprintf(stderr,
-                     "TRIAEVUM_PASS_SHADER_CACHE requests=%llu hits=%llu compiled=%llu compile_failed=%llu "
+                     "TRIAEVUM_PASS_SHADER_CACHE requests=%llu hits=%llu aot_hits=%llu aot_misses=%llu "
+                     "fallbacks=%llu compiled=%llu compile_failed=%llu "
                      "writes=%llu write_failed=%llu compile_ms=%.3f enabled=%d\n",
                      static_cast<unsigned long long>(passes.Requests), static_cast<unsigned long long>(passes.Hits),
+                     static_cast<unsigned long long>(passes.AotHits),
+                     static_cast<unsigned long long>(passes.AotMisses),
+                     static_cast<unsigned long long>(passes.AotFallbacks),
                      static_cast<unsigned long long>(passes.Compilations),
                      static_cast<unsigned long long>(passes.CompilationFailures),
                      static_cast<unsigned long long>(passes.Writes),
