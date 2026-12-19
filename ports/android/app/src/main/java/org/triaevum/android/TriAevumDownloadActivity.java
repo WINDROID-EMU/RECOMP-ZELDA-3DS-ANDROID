@@ -484,47 +484,17 @@ public class TriAevumDownloadActivity extends Activity {
     }
 
     private void checkAndRequestStoragePermission() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            if (!Environment.isExternalStorageManager()) {
-                try {
-                    Intent intent = new Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION);
-                    intent.setData(Uri.parse("package:" + getPackageName()));
-                    startActivityForResult(intent, REQUEST_CODE_STORAGE_PERMISSION);
-                } catch (Exception e) {
-                    try {
-                        Intent intent = new Intent(android.provider.Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION);
-                        startActivityForResult(intent, REQUEST_CODE_STORAGE_PERMISSION);
-                    } catch (Exception ignored) {}
-                }
-            }
-        } else {
-            if (checkSelfPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED ||
-                checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
-                requestPermissions(new String[]{
-                    android.Manifest.permission.READ_EXTERNAL_STORAGE,
-                    android.Manifest.permission.WRITE_EXTERNAL_STORAGE
-                }, REQUEST_CODE_STORAGE_PERMISSION);
-            }
+        if (TriAevumStoragePermission.hasAccess(this)) return;
+        if (!TriAevumStoragePermission.request(this, REQUEST_CODE_STORAGE_PERMISSION)) {
+            showError("Não foi possível abrir a tela de permissão. Em Configurações > Apps > OOT3D > Permissões, ative 'Permitir gerenciar todos os arquivos'.");
         }
     }
 
     private void requestStoragePermissionAndPickRomDirectory() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            if (!Environment.isExternalStorageManager()) {
-                checkAndRequestStoragePermission();
-            } else {
-                pickRomDirectory();
-            }
+        if (TriAevumStoragePermission.hasAccess(this)) {
+            pickRomDirectory();
         } else {
-            if (checkSelfPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED ||
-                checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
-                requestPermissions(new String[]{
-                    android.Manifest.permission.READ_EXTERNAL_STORAGE,
-                    android.Manifest.permission.WRITE_EXTERNAL_STORAGE
-                }, REQUEST_CODE_STORAGE_PERMISSION);
-            } else {
-                pickRomDirectory();
-            }
+            checkAndRequestStoragePermission();
         }
     }
 
@@ -540,7 +510,11 @@ public class TriAevumDownloadActivity extends Activity {
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
         if (requestCode == REQUEST_CODE_STORAGE_PERMISSION) {
-            if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+            boolean allGranted = grantResults.length > 0;
+            for (int r : grantResults) {
+                if (r != PackageManager.PERMISSION_GRANTED) { allGranted = false; break; }
+            }
+            if (allGranted) {
                 pickRomDirectory();
             } else {
                 showError("Permissão de armazenamento necessária para acessar a pasta da ROM");
@@ -552,8 +526,12 @@ public class TriAevumDownloadActivity extends Activity {
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode == REQUEST_CODE_STORAGE_PERMISSION) {
-            // Voltou das configurações de permissão — tentar abrir o seletor de pasta
-            pickRomDirectory();
+            // Voltou das configurações: só segue se a permissão foi realmente concedida
+            if (TriAevumStoragePermission.hasAccess(this)) {
+                pickRomDirectory();
+            } else {
+                showError("Permissão negada. Ative 'Permitir gerenciar todos os arquivos' para o app e toque em Selecionar Pasta da ROM de novo.");
+            }
             return;
         }
         if (requestCode == REQUEST_CODE_PICK_ROM_DIR && resultCode == RESULT_OK && data != null) {

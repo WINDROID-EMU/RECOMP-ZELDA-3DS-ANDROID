@@ -1022,6 +1022,7 @@ public final class TriAevumActivity extends Activity {
     public static final int REQUEST_CODE_IMPORT_SAVE = 2002;
     public static final int REQUEST_CODE_SELECT_TEXTURE_DIR = 2003;
     public static final int REQUEST_CODE_INSTALL_DRIVER = 2004;
+    public static final int REQUEST_CODE_STORAGE_PERMISSION = 2005;
 
     public interface SaveActionListener {
         void onSaveOperationCompleted();
@@ -1068,6 +1069,12 @@ public final class TriAevumActivity extends Activity {
 
     public void startSelectTextureDirFlow(TextureDirSelectedListener listener) {
         mTextureDirSelectedListener = listener;
+        // O caminho da pasta é lido por File/JNI, então precisa de "gerenciar todos os arquivos".
+        if (!TriAevumStoragePermission.hasAccess(this)) {
+            android.widget.Toast.makeText(this, "Ative 'Permitir gerenciar todos os arquivos' para usar texturas customizadas.", android.widget.Toast.LENGTH_LONG).show();
+            TriAevumStoragePermission.request(this, REQUEST_CODE_STORAGE_PERMISSION);
+            return;
+        }
         try {
             Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
             intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
@@ -1114,6 +1121,14 @@ public final class TriAevumActivity extends Activity {
     }
 
     @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQUEST_CODE_STORAGE_PERMISSION && TriAevumStoragePermission.hasAccess(this)) {
+            startSelectTextureDirFlow(mTextureDirSelectedListener);
+        }
+    }
+
+    @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         if (intent != null && intent.getBooleanExtra("open_config", false)) {
@@ -1137,6 +1152,13 @@ public final class TriAevumActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQUEST_CODE_STORAGE_PERMISSION) {
+            // A tela de configurações devolve RESULT_CANCELED mesmo quando o usuário ativou.
+            if (TriAevumStoragePermission.hasAccess(this)) {
+                startSelectTextureDirFlow(mTextureDirSelectedListener);
+            }
+            return;
+        }
         if (resultCode != RESULT_OK || data == null || data.getData() == null) {
             return;
         }
